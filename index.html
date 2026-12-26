@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zebra 设备信息 · 序列号 / 配对码 / 条码</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, 'Segoe UI', Roboto, sans-serif; }
+  body { background:#f5f7fb; margin:0; padding:20px; display:flex; justify-content:center; }
+  .card { background:#fff; border-radius:24px; box-shadow:0 20px 40px -12px rgba(0,0,0,.25); padding:26px 28px; width:100%; max-width:860px; }
+  h1 { font-size:1.55rem; margin:0 0 6px; color:#1e293b; display:flex; align-items:center; gap:8px; }
+  .sub { color:#64748b; font-size:.88rem; margin-bottom:18px; border-left:4px solid #3b82f6; padding-left:14px; line-height:1.5; }
+  .sub code { background:#e2e8f0; padding:2px 6px; border-radius:6px; font-size:.85em; }
+
+  /* 连接状态条 */
+  .conn-bar { display:flex; align-items:center; gap:10px; background:#f8fafc; border:1.5px solid #e2e8f0; border-radius:16px; padding:12px 16px; margin-bottom:18px; flex-wrap:wrap; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#94a3b8; flex:none; }
+  .dot.on { background:#22c55e; box-shadow:0 0 0 4px rgba(34,197,94,.15); }
+  .dot.err { background:#ef4444; }
+  .conn-text { font-size:.88rem; color:#475569; flex:1 1 180px; }
+
+  label { font-weight:600; font-size:.8rem; text-transform:uppercase; letter-spacing:.03em; color:#334155; display:block; margin-bottom:6px; }
+  input[type=text], textarea { width:100%; padding:12px 14px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:1rem; border:1.5px solid #d1d9e8; border-radius:12px; color:#0b1e33; background:#fff; }
+  input[type=text]:focus, textarea:focus { outline:none; border-color:#3b82f6; box-shadow:0 0 0 4px rgba(59,130,246,.15); }
+  textarea { resize:vertical; }
+
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:640px){ .grid2 { grid-template-columns:1fr; } }
+
+  .row { display:flex; gap:12px; flex-wrap:wrap; margin:16px 0; }
+  button { border:1.5px solid #cdd9e9; background:#fff; padding:10px 20px; border-radius:40px; font-weight:600; font-size:.9rem; color:#1f3a5f; cursor:pointer; transition:.15s; }
+  button:hover { background:#f0f4fe; border-color:#8bb4f0; transform:translateY(-1px); }
+  button.primary { background:#1e2f4b; border-color:#1e2f4b; color:#fff; }
+  button.primary:hover { background:#15263b; }
+  button.small { padding:6px 14px; font-size:.78rem; }
+  button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+
+  .out-item { background:#f8fafc; border:1.5px solid #e9eef3; border-radius:18px; padding:14px 18px; margin-bottom:14px; }
+  .out-label { font-size:.75rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:#4b5b6e; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .out-value { font-family:'JetBrains Mono','Fira Code',monospace; font-size:1.1rem; font-weight:600; color:#0f172a; word-break:break-all; background:#fff; border:1px solid #dde5ef; border-radius:10px; padding:10px 14px; min-height:2.8rem; display:flex; align-items:center; letter-spacing:.5px; }
+  .out-value.placeholder { color:#a3b3c6; font-weight:400; font-size:.92rem; font-style:italic; }
+
+  .section-title { font-size:.95rem; font-weight:700; color:#1e293b; margin:22px 0 10px; padding-bottom:6px; border-bottom:2px solid #e2e8f0; display:flex; align-items:center; gap:8px; }
+
+  #barcodeCanvas { display:block; margin-top:10px; max-width:100%; border:1px solid #e2e8f0; border-radius:10px; background:#fff; }
+
+  .err { color:#b91c1c; background:#fee2e2; padding:8px 14px; border-radius:30px; font-size:.85rem; font-weight:500; display:inline-block; margin-top:8px; }
+  .note { font-size:.78rem; color:#7b8a9e; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px; line-height:1.6; }
+  .note b { color:#475569; }
+  .note code { background:#eef2f6; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>📡 Zebra 设备信息中心</h1>
+  <div class="sub">
+    一次获取 <b>序列号 (RSM 534)</b> 与 <b>蓝牙 MAC (RSM 541)</b>，自动生成 <b>配对码</b> 与 <b>Code 128 条码</b>。<br>
+    支持自动（本地服务）与手动（粘贴字节）两种方式；<b>插入或更换主板后会自动检测，并在激活后自动重新获取数据</b>。
+  </div>
+
+  <!-- 连接状态 -->
+  <div class="conn-bar">
+    <span class="dot" id="connDot"></span>
+    <span class="conn-text" id="connText">本地服务未连接</span>
+    <button class="primary small" id="fetchBtn">🔌 从本地服务获取</button>
+  </div>
+
+  <!-- 输入区 -->
+  <div class="grid2">
+    <div>
+      <label for="serialInput">🆔 主板序列号 (RSM 534)</label>
+      <input type="text" id="serialInput" placeholder="例如：7116000501003">
+    </div>
+    <div>
+      <label for="hexInput">📥 蓝牙 MAC 字节 (RSM 541)</label>
+      <textarea id="hexInput" rows="1" placeholder="0x94 0xfb 0x29 0x04 0x25 0xd3">0x94 0xfb 0x29 0x04 0x25 0xd3</textarea>
+    </div>
+  </div>
+
+  <div class="row">
+    <button class="primary" id="convertBtn">⚡ 转换并生成条码</button>
+    <button id="clearBtn">🗑️ 清空</button>
+    <button id="sampleBtn">📋 填入示例</button>
+  </div>
+
+  <!-- 输出区 -->
+  <div class="section-title">📦 设备信息</div>
+  <div class="out-item">
+    <div class="out-label">🆔 序列号 <button class="small" id="copySerial">复制</button></div>
+    <div id="serialOut" class="out-value placeholder">等待输入...</div>
+  </div>
+
+  <div class="out-item">
+    <div class="out-label">🔹 蓝牙 MAC 地址（带冒号） <button class="small" id="copyMac">复制</button></div>
+    <div id="macOut" class="out-value placeholder">等待输入...</div>
+  </div>
+
+  <div class="out-item">
+    <div class="out-label">🔸 无前缀十六进制串 <button class="small" id="copyRaw">复制</button></div>
+    <div id="rawOut" class="out-value placeholder">等待输入...</div>
+  </div>
+
+  <div class="out-item">
+    <div class="out-label">🔺 Zebra 配对码字符串（^3B 前缀） <button class="small" id="copyPrefixed">复制</button></div>
+    <div id="prefixedOut" class="out-value placeholder">等待输入...</div>
+  </div>
+
+  <div class="section-title">📊 配对条码</div>
+  <div class="out-item">
+    <div class="out-label">Code 128（FNC3 + B + MAC）</div>
+    <canvas id="barcodeCanvas" width="10" height="10"></canvas>
+  </div>
+
+  <div id="errorMsg" class="err" style="display:none;"></div>
+
+  <div class="note">
+    <b>自动模式</b>：点击“从本地服务获取”，前端会请求 <code>http://127.0.0.1:8787/deviceinfo</code>，期望返回
+    <code>{"serialNumber":"...","macBytes":[148,...],"macHex":"0x94 ...","pairingCode":"^3B..."}</code>。<br>
+    页面每 1.5 秒轮询 <code>http://127.0.0.1:8787/status</code> 监听主板热插拔，检测到新主板后自动请求 <code>/deviceinfo</code>。<br>
+    底座若处于 USB HID 键盘模式，本地服务会自动通过 CoreScanner 将它切换为 SNAPI 模式（与 123Scan 打开时的行为一致），<b>无需打开 123Scan</b>。<br>
+    <b>手动模式</b>：直接粘贴 SDK 读到的 RSM 541 字节，序列号可手填或留空。<br>
+    <b>提示</b>：配对条码格式以你扫描器型号的官方文档或 123Scan 为准，本工具用于快速验证。
+  </div>
+</div>
+
+<script>
+(function(){
+  // ---------- Code 128 模式表 ----------
+  const P = [
+    '11011001100','11001101100','11001100110','10010011000','10010001100',
+    '10001001100','10011001000','10011000100','10001100100','11001001000',
+    '11001000100','11000100100','10110011100','10011011100','10011001110',
+    '10111001100','10011101100','10011100110','11001110010','11001011100',
+    '11001001110','11011100100','11001110100','11101101110','11101001100',
+    '11100101100','11100100110','11101100100','11100110100','11100110010',
+    '11011011000','11011000110','11000110110','10100011000','10001011000',
+    '10001000110','10110001000','10001101000','10001100010','11010001000',
+    '11000101000','11000100010','10110111000','10110001110','10001101110',
+    '10111011000','10111000110','10001110110','11101110110','11010001110',
+    '11000101110','11011101000','11011100010','11011101110','11101011000',
+    '11101000110','11100010110','11101101000','11101100010','11100011010',
+    '11101111010','11001000010','11110001010','10100110000','10100001100',
+    '10010110000','10010000110','10000101100','10000100110','10110010000',
+    '10110000100','10011010000','10011000010','10000110100','10000110010',
+    '11000010010','11001010000','11110111010','11000010100','10001111010',
+    '10100111100','10010111100','10010011110','10111100100','10011110100',
+    '10011110010','11110100100','11110010100','11110010010','11011011110',
+    '11011110110','11110110110','10101111000','10100011110','10001011110',
+    '10111101000','10111100010','11110101000','11110100010','10111011110',
+    '10111101110','11101011110','11110101110','11010000100','11010010000',
+    '11010011100','1100011101011'
+  ];
+
+  function encodePairingBarcode(macHex) {
+    const START_B = 104, FNC3 = 96, STOP = 106;
+    const data = [FNC3, 66];
+    for (const ch of macHex) data.push(ch.charCodeAt(0));
+    let checksum = START_B;
+    data.forEach((v, i) => { checksum += v * (i + 1); });
+    checksum %= 103;
+    const symbols = [START_B, ...data, checksum, STOP];
+    let bits = '';
+    for (const s of symbols) bits += P[s];
+    return bits;
+  }
+
+  function renderBarcode(bits, macHex) {
+    const canvas = document.getElementById('barcodeCanvas');
+    const mw = 2, bh = 90, quiet = 10;
+    const total = bits.length + quiet * 2;
+    canvas.width = total * mw;
+    canvas.height = bh + 28;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#000';
+    let x = quiet * mw;
+    for (let i = 0; i < bits.length; i++) {
+      if (bits[i] === '1') ctx.fillRect(x, 0, mw, bh);
+      x += mw;
+    }
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('^3B' + macHex, canvas.width / 2, bh + 18);
+  }
+
+  function clearBarcode() {
+    const c = document.getElementById('barcodeCanvas');
+    c.width = 10; c.height = 10;
+  }
+
+  // ---------- 解析输入 ----------
+  function parseHex(input) {
+    if (!input || !input.trim()) return { bytes: [], error: null };
+    const tokens = input.replace(/[,\s;]+/g, ' ').trim().split(' ').filter(Boolean);
+    const bytes = [];
+    for (let t of tokens) {
+      let c = t;
+      if (/^0x/i.test(c)) c = c.slice(2);
+      if (c.length === 0 || c.length > 2 || !/^[0-9A-Fa-f]+$/.test(c))
+        return { bytes: null, error: `无效字节: "${t}"` };
+      if (c.length === 1) c = '0' + c;
+      const v = parseInt(c, 16);
+      if (v < 0 || v > 255) return { bytes: null, error: `字节越界: "${t}"` };
+      bytes.push(v);
+    }
+    return { bytes, error: null };
+  }
+
+  // ---------- DOM ----------
+  const $ = id => document.getElementById(id);
+  const serialInput = $('serialInput');
+  const hexInput = $('hexInput');
+
+  function setPlaceholder(el) {
+    el.textContent = '等待输入...';
+    el.classList.add('placeholder');
+  }
+
+  // ---------- 转换主逻辑 ----------
+  function update() {
+    const errBox = $('errorMsg');
+    errBox.style.display = 'none';
+
+    // 序列号独立展示（不依赖 MAC 是否有效）
+    const sn = serialInput.value.trim();
+    if (sn) {
+      $('serialOut').textContent = sn;
+      $('serialOut').classList.remove('placeholder');
+    } else {
+      setPlaceholder($('serialOut'));
+    }
+
+    const input = hexInput.value;
+    if (!input.trim()) {
+      setPlaceholder($('macOut'));
+      setPlaceholder($('rawOut'));
+      setPlaceholder($('prefixedOut'));
+      clearBarcode();
+      return;
+    }
+
+    const { bytes, error } = parseHex(input);
+    if (error) {
+      errBox.textContent = error;
+      errBox.style.display = 'inline-block';
+      setPlaceholder($('macOut'));
+      setPlaceholder($('rawOut'));
+      setPlaceholder($('prefixedOut'));
+      clearBarcode();
+      return;
+    }
+    if (!bytes || bytes.length === 0) {
+      setPlaceholder($('macOut'));
+      setPlaceholder($('rawOut'));
+      setPlaceholder($('prefixedOut'));
+      clearBarcode();
+      return;
+    }
+    if (bytes.length !== 6) {
+      errBox.textContent = `蓝牙 MAC 应为 6 字节，当前为 ${bytes.length} 字节`;
+      errBox.style.display = 'inline-block';
+      setPlaceholder($('macOut'));
+      setPlaceholder($('rawOut'));
+      setPlaceholder($('prefixedOut'));
+      clearBarcode();
+      return;
+    }
+
+    const macHex = bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+    const macColon = macHex.match(/.{2}/g).join(':');
+    const prefixed = '^3B' + macHex;
+
+    $('macOut').textContent = macColon;
+    $('macOut').classList.remove('placeholder');
+    $('rawOut').textContent = macHex;
+    $('rawOut').classList.remove('placeholder');
+    $('prefixedOut').textContent = prefixed;
+    $('prefixedOut').classList.remove('placeholder');
+
+    try {
+      const bits = encodePairingBarcode(macHex);
+      renderBarcode(bits, macHex);
+    } catch (e) {
+      console.warn('条码生成失败', e);
+    }
+  }
+
+  // ---------- 事件绑定 ----------
+  $('convertBtn').addEventListener('click', update);
+  hexInput.addEventListener('input', () => { requestAnimationFrame(update); });
+  serialInput.addEventListener('input', () => { requestAnimationFrame(update); });
+  $('clearBtn').addEventListener('click', () => {
+    serialInput.value = '';
+    hexInput.value = '';
+    update();
+    hexInput.focus();
+  });
+  $('sampleBtn').addEventListener('click', () => {
+    serialInput.value = '7116000501003';
+    hexInput.value = '0x94 0xfb 0x29 0x04 0x25 0xd3';
+    update();
+  });
+
+  // ---------- 复制 ----------
+  function copyText(text, btn) {
+    if (!text || text.includes('等待')) return;
+    const done = () => {
+      const old = btn.textContent;
+      btn.textContent = '✓ 已复制';
+      setTimeout(() => btn.textContent = old, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallback(text, done));
+    } else fallback(text, done);
+  }
+  function fallback(text, cb) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); cb(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  $('copySerial').addEventListener('click', () => copyText($('serialOut').textContent, $('copySerial')));
+  $('copyMac').addEventListener('click', () => copyText($('macOut').textContent, $('copyMac')));
+  $('copyRaw').addEventListener('click', () => copyText($('rawOut').textContent, $('copyRaw')));
+  $('copyPrefixed').addEventListener('click', () => copyText($('prefixedOut').textContent, $('copyPrefixed')));
+
+  // ---------- 本地服务获取 ----------
+  const connDot = $('connDot');
+  const connText = $('connText');
+  const fetchBtn = $('fetchBtn');
+
+  // 页面通过本地服务打开时用同源地址；直接双击 index.html 打开时回退到 127.0.0.1:8787
+  const API_BASE = /^https?:$/i.test(location.protocol) ? location.origin : 'http://127.0.0.1:8787';
+  function apiUrl(path) { return API_BASE.replace(/\/$/, '') + path; }
+
+  function setConn(state, text) {
+    connDot.className = 'dot' + (state ? ' ' + state : '');
+    connText.textContent = text;
+  }
+
+  // ---------- 热插拔监听状态 ----------
+  const POLL_MS = 1500;    // 检测主板是否插入/更换
+  const RETRY_MS = 2000;   // 已检测到主板但尚未激活时，重试获取数据的间隔
+  let currentDeviceKey = '';   // 当前页面数据对应的主板（id|serial|model）
+  let pendingKey = '';         // 已检测到但尚未成功读取的主板
+  let lastAttemptAt = 0;
+  let lastAutoError = '';
+  let lastActiveScanner = null;
+  let everSeenDevice = false;
+  let statusBusy = false;
+  let offline = false;
+
+  function scannerKey(s) {
+    if (!s) return '';
+    return [s.id || '', s.serial || '', s.model || ''].join('|');
+  }
+  function scannerLabel(s) {
+    if (!s) return '';
+    const name = [s.model, s.serial].filter(Boolean).join(' / ');
+    return name || ('ID ' + (s.id || '?'));
+  }
+  // 底座默认是 USB HID 键盘模式（type 含 HIDKB），本地服务会自动把它切换到 SNAPI
+  function isHidKbScanner(s) {
+    return !!(s && /HIDKB/i.test(s.type || ''));
+  }
+  function waitingText(scanner, why) {
+    const extra = why ? '（' + why + '）' : '';
+    if (isHidKbScanner(scanner)) {
+      return '检测到底座处于 HID 键盘模式，等待切换到 SNAPI 后自动获取...' + extra;
+    }
+    return '已检测到主板 ' + scannerLabel(scanner) + '，等待激活后自动重新获取...' + extra;
+  }
+
+  function fillFromDeviceInfo(data) {
+    // 序列号
+    if (data.serialNumber) {
+      serialInput.value = data.serialNumber;
+    }
+
+    // MAC 地址：优先 macHex，其次 macBytes
+    if (data.macHex) {
+      hexInput.value = data.macHex;
+    } else if (Array.isArray(data.macBytes) && data.macBytes.length === 6) {
+      hexInput.value = data.macBytes.map(b => '0x' + b.toString(16).padStart(2, '0')).join(' ');
+    }
+
+    // 如果服务只给了 pairingCode 而没有 macHex/macBytes，尝试从配对码反推 MAC
+    if (!hexInput.value.trim() && data.pairingCode) {
+      const m = data.pairingCode.match(/\^3B([0-9A-Fa-f]{12})/);
+      if (m) {
+        const hex = m[1];
+        hexInput.value = hex.match(/.{2}/g).map(x => '0x' + x).join(' ');
+      }
+    }
+
+    update();
+  }
+
+  // auto=true 时由热插拔监听自动调用；auto=false 时是手动点击“从本地服务获取”
+  async function fetchDeviceInfo(auto, targetKey) {
+    const errBox = $('errorMsg');
+    if (!auto) {
+      errBox.style.display = 'none';
+      fetchBtn.disabled = true;
+      setConn('', '正在请求本地服务...');
+    }
+
+    try {
+      const res = await fetch(apiUrl('/deviceinfo'), { method: 'GET', cache: 'no-store' });
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        try { const err = await res.json(); if (err && err.error) msg = err.error; } catch (_) {}
+        const e = new Error(msg); e.status = res.status; throw e;
+      }
+      const data = await res.json();
+      fillFromDeviceInfo(data);
+      errBox.style.display = 'none';
+      currentDeviceKey = targetKey || scannerKey(lastActiveScanner) || currentDeviceKey;
+      pendingKey = '';
+      lastAttemptAt = 0;
+      lastAutoError = '';
+      if (!auto) setConn('on', '本地服务已连接 · 数据已载入');
+      return true;
+    } catch (e) {
+      if (auto) {
+        // 设备刚插入但可能尚未激活，保持等待，稍后自动重试
+        lastAutoError = e.message;
+        currentDeviceKey = '';
+        setConn('', waitingText(lastActiveScanner, e.message));
+      } else {
+        setConn('err', '本地服务未连接');
+        errBox.textContent = '获取失败：' + e.message + '（请确认 127.0.0.1:8787 服务已启动）';
+        errBox.style.display = 'inline-block';
+      }
+      return false;
+    } finally {
+      if (!auto) fetchBtn.disabled = false;
+    }
+  }
+
+  fetchBtn.addEventListener('click', () => { fetchDeviceInfo(false); });
+
+  async function requestStatus() {
+    const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  // 轮询 /status：发现新插入的主板 -> 自动请求 /deviceinfo -> 成功（激活）后更新页面
+  async function checkStatus() {
+    if (statusBusy) return;
+    statusBusy = true;
+    try {
+      const st = await requestStatus();
+      if (offline) {
+        // 服务恢复后强制重新获取数据
+        offline = false;
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+      }
+
+      const scanners = Array.isArray(st.scanners) ? st.scanners : [];
+      const active = st.active || null;
+      lastActiveScanner = active;
+
+      // 服务在，但无法访问扫描器（例如 CoreScanner 服务异常）
+      if (st.ok === false && !active) {
+        currentDeviceKey = '';
+        pendingKey = '';
+        setConn('err', '主板检测异常：' + (st.error || '未知错误'));
+        return;
+      }
+
+      if (!active) {
+        // 未插入 / 已拔出：清空“已加载”标记，这样重新插入同一台设备也会自动重新获取
+        const hadDevice = everSeenDevice;
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+        lastAutoError = '';
+        if (hadDevice) {
+          setConn('', '主板已断开，等待插入新主板后自动获取...');
+        } else {
+          setConn('', '本地服务已连接 · 未检测到主板，插入后会自动获取');
+        }
+        return;
+      }
+
+      everSeenDevice = true;
+      const key = scannerKey(active);
+      const label = scannerLabel(active);
+
+      if (key === currentDeviceKey) {
+        // 当前页面数据对应的主板仍在线
+        setConn('on', '本地服务已连接 · 主板在线（' + label + '）');
+        return;
+      }
+
+      // 新插入 / 更换主板 / 服务恢复后需要重新获取
+      const shouldAttempt = (key !== pendingKey) || (Date.now() - lastAttemptAt >= RETRY_MS);
+      if (!shouldAttempt) {
+        setConn('', waitingText(active));
+        return;
+      }
+
+      pendingKey = key;
+      lastAttemptAt = Date.now();
+      lastAutoError = '';
+      if (isHidKbScanner(active)) {
+        setConn('', '检测到底座处于 HID 键盘模式，正在自动切换到 SNAPI 并获取数据（约 5~10 秒）...');
+      } else {
+        setConn('', '已检测到主板 ' + label + '，正在自动获取数据...');
+      }
+      const ok = await fetchDeviceInfo(true, key);
+      if (ok) {
+        currentDeviceKey = key;
+        pendingKey = '';
+        lastAttemptAt = 0;
+        setConn('on', '本地服务已连接 · 已自动获取（' + label + '）');
+      } else {
+        const why = lastAutoError ? '（' + lastAutoError + '）' : '';
+        setConn('', waitingText(active, lastAutoError));
+      }
+    } catch (e) {
+      if (!offline) {
+        offline = true;
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+        everSeenDevice = false;
+        setConn('err', '本地服务未连接（127.0.0.1:8787）');
+      }
+    } finally {
+      statusBusy = false;
+    }
+  }
+
+  // 页面加载时开始监听；之后每 1.5 秒检查一次主板状态
+  window.addEventListener('load', () => {
+    update();
+    setConn('', '正在连接本地服务...');
+    checkStatus();
+    setInterval(checkStatus, POLL_MS);
+  });
+  // 从后台标签页切回来时立即检查一次（后台标签页的定时器会被浏览器降频）
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkStatus(); });
+})();
+</script>
+</body>
+</html>

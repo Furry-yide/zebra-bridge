@@ -1,0 +1,11 @@
+# Zebra proprietary installers (not redistributed - download from zebra.com, see README)
+sdk/*.exe
+
+# Files shipped with the Zebra installers
+sdk/setup.log
+sdk/End_User_License_Agreement.txt
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
