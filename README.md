@@ -577,16 +577,26 @@ console.log(info.serialNumber, info.pairingCode);
 客户打开软件后把页面显示的机器码发给你，然后在你自己的电脑上（只需私钥，不需要客户机器）运行：
 
 ```powershell
+# 指定到期日
 .\license-tool.ps1 -Action issue `
   -MachineCode "ZB-1A2B-3C4D-5E6F-7081" `
   -Customer "客户名称" `
   -Email "customer@example.com" `
   -ExpiresAt 2027-12-31 `
   -OutputPath ".\issued\license.json"
+
+# 按签发天数自动计算到期日（例如 30 天有效）
+.\license-tool.ps1 -Action issue `
+  -MachineCode "ZB-1A2B-3C4D-5E6F-7081" `
+  -Customer "客户名称" `
+  -Days 30 `
+  -OutputPath ".\issued\license.json"
 ```
 
-- `-ExpiresAt` 格式为 `yyyy-MM-dd`，按 UTC 日期计算；省略或留空表示永久授权。
+- `-Days`（别名 `-ValidDays`）为正整数，表示自定义有效天数：到期日按签发当日（UTC）+ 天数自动计算，到期日当天 23:59:59（UTC）截止；例如签发当天是 `2026-12-27`，`-Days 7` 会生成 `expiresAt: "2027-01-03"`。
+- `-ExpiresAt` 格式为 `yyyy-MM-dd`，按 UTC 日期计算；与 `-Days` 二选一，同时指定会报错；两者都省略或留空表示永久授权。
 - `-Customer` / `-Email` 会显示在网页授权信息里；`-LicenseId` 可自定义编号（默认随机 12 位）。
+- 许可证有效期是签名字段的一部分，已签发的许可证不能直接修改有效期；要缩短或延长时间，请重新签发 `license.json` 并让客户重新导入（或覆盖客户项目目录下的 `license.json` 后重启服务）。
 - 把生成的 `license.json` 发给客户，让客户在网页「导入许可证」即可；也可以直接把文件放到客户项目目录下命名为 `license.json`。
 
 #### macOS / Linux 使用 `license-tool.sh` 签发
@@ -598,12 +608,20 @@ Mac 上不需要安装 PowerShell，直接用仓库里的 shell 脚本（依赖�
   -MachineCode "ZB-1A2B-3C4D-5E6F-7081" \
   -Customer "客户名称" \
   -Email "customer@example.com" \
+  -Days 30 \
+  -OutputPath "./issued/license.json"
+
+# 或指定具体到期日
+./license-tool.sh \
+  -MachineCode "ZB-1A2B-3C4D-5E6F-7081" \
+  -Customer "客户名称" \
   -ExpiresAt 2027-12-31 \
   -OutputPath "./issued/license.json"
 ```
 
-- 也支持 `--machine-code`、`--customer` 等长参数；`--help` 可查看全部说明。
-- 省略 `-ExpiresAt` 表示永久授权；省略 `-OutputPath` 时输出到当前目录 `license.json`。
+- 也支持 `--machine-code`、`--customer`、`--days` 等长参数；`--help` 可查看全部说明。
+- `-Days` / `--days` 为正整数有效天数，到期日 = 签发当日（UTC）+ 天数；与 `-ExpiresAt` 二选一，同时指定会报错；两者都省略表示永久授权。
+- 省略 `-OutputPath` 时输出到当前目录 `license.json`。
 - `license-tool.sh` 与 `license-tool.ps1` 使用完全相同的签名文本和 RSA-SHA256 格式，签出的许可证可直接被 `server.ps1` 验证。
 - 脚本仅用于签发，不提供 `keygen`；生成/更换密钥请继续使用 `license-tool.ps1`，并且不要把 `license-tool.sh`、`license-tool.ps1` 或私钥发给客户。
 
@@ -702,7 +720,7 @@ Mac 上不需要安装 PowerShell，直接用仓库里的 shell 脚本（依赖�
 机器码由 Windows `MachineGuid`、主板/系统 UUID、系统盘卷序列号等派生；换电脑、重装系统或更换硬件后机器码会变化，需要重新把新机器码发给提供方签发新许可证。把旧的 `license.json` 复制到另一台电脑不会生效。
 
 **Q：如何给客户签发许可证？私钥放哪里？**
-在你自己电脑的项目目录运行 `.\license-tool.ps1 -Action keygen` 生成密钥（公钥自动写入 `server.ps1`，私钥默认保存在 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），再用 `.\license-tool.ps1 -Action issue -MachineCode "ZB-..." -Customer "客户名" -ExpiresAt 2027-12-31 -OutputPath .\issued\license.json` 签发；macOS/Linux 上可直接用 `./license-tool.sh -MachineCode "ZB-..." ...` 签发（与 PowerShell 版本共用同一私钥）。私钥不要提交、不要随软件分发；分发前删除项目里的 `license.json`、`license-tool.ps1` 和 `license-tool.sh`。详见「离线授权与签发」。
+在你自己电脑的项目目录运行 `.\license-tool.ps1 -Action keygen` 生成密钥（公钥自动写入 `server.ps1`，私钥默认保存在 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），再用 `.\license-tool.ps1 -Action issue -MachineCode "ZB-..." -Customer "客户名" -Days 30 -OutputPath .\issued\license.json`（或 `-ExpiresAt 2027-12-31`）签发；macOS/Linux 上可直接用 `./license-tool.sh -MachineCode "ZB-..." -Days 30 ...` 签发（与 PowerShell 版本共用同一私钥）。私钥不要提交、不要随软件分发；分发前删除项目里的 `license.json`、`license-tool.ps1` 和 `license-tool.sh`。详见「离线授权与签发」。
 
 **Q：离线许可证能完全防止别人倒卖软件吗？**
 不能完全防止。它能防止直接把软件目录复制到别的电脑使用（机器码不匹配），并要求许可证签名有效、未过期；但本工具是明文 PowerShell + HTML，懂技术的人仍可直接修改脚本删除验签逻辑或替换公钥。若需要更强保护，应把关键校验放到服务端/云函数，或对程序打包混淆。详见「安全边界」。

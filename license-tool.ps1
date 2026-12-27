@@ -4,6 +4,7 @@
 # Usage:
 #   .\license-tool.ps1 -Action keygen
 #   .\license-tool.ps1 -Action issue -MachineCode ZB-XXXX-XXXX-XXXX-XXXX -Customer "客户名称" -ExpiresAt 2027-12-31
+#   .\license-tool.ps1 -Action issue -MachineCode ZB-XXXX-XXXX-XXXX-XXXX -Customer "客户名称" -Days 30
 #
 # Keep the generated private key offline and backed up. Never commit it or ship it with the app.
 param(
@@ -16,6 +17,8 @@ param(
     [string]$Email = "",
     [string]$LicenseId = "",
     [string]$ExpiresAt = "",
+    [Alias("ValidDays")]
+    [string]$Days = "",
     [string]$OutputPath = "license.json",
     [switch]$Force
 )
@@ -133,6 +136,16 @@ if ($Action -eq "issue") {
     }
     $issuedAt = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
     $expiresVal = ([string]$ExpiresAt).Trim()
+    $daysRaw = ([string]$Days).Trim()
+    if ($daysRaw) {
+        if ($expiresVal) { throw "不能同时指定 -Days 和 -ExpiresAt，请只保留其中一个" }
+        if ($daysRaw -notmatch '^\d+$') { throw "有效天数应为正整数（例如 7、30、365）" }
+        $daysInt = 0
+        if (-not [int]::TryParse($daysRaw, [ref]$daysInt) -or $daysInt -lt 1 -or $daysInt -gt 36500) {
+            throw "有效天数应为 1 到 36500 之间的整数"
+        }
+        $expiresVal = [DateTime]::UtcNow.Date.AddDays($daysInt).ToString("yyyy-MM-dd")
+    }
     if ($expiresVal) {
         if ($expiresVal -notmatch '^\d{4}-\d{2}-\d{2}$') {
             throw "到期日期格式应为 yyyy-MM-dd（例如 2027-12-31）；留空或省略表示永久授权"
@@ -191,7 +204,9 @@ if ($Action -eq "issue") {
     Write-Host "许可证已生成：$outFull"
     Write-Host "  客户：$(if ($customerVal) { $customerVal } else { '(未填写)' })"
     Write-Host "  机器码：$mc"
-    Write-Host "  有效期：$(if ($expiresVal) { $expiresVal } else { '永久' })"
+    $expiryLabel = if ($expiresVal) { $expiresVal } else { "永久" }
+    if ($daysRaw) { $expiryLabel += "（自签发起 $daysRaw 天）" }
+    Write-Host "  有效期：$expiryLabel"
     Write-Host "  编号：$licenseIdVal"
     exit 0
 }

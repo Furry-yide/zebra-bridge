@@ -5,6 +5,7 @@
 #
 # Usage:
 #   ./license-tool.sh -MachineCode ZB-XXXX-XXXX-XXXX-XXXX -Customer "客户名称" -ExpiresAt 2027-12-31
+#   ./license-tool.sh -MachineCode ZB-XXXX-XXXX-XXXX-XXXX -Customer "客户名称" -Days 30
 #   ./license-tool.sh -MachineCode ZBXXXX... -Customer "客户名称" -OutputPath ./issued/license.json
 #   ./license-tool.sh --help
 set -eu
@@ -20,6 +21,7 @@ Customer=""
 Email=""
 LicenseId=""
 ExpiresAt=""
+Days=""
 OutputPath="license.json"
 
 KEY_PEM_TMP=""
@@ -41,6 +43,7 @@ usage() {
 zebra-bridge 离线许可证签发脚本（macOS / Linux）
 
 用法：
+  ./license-tool.sh -MachineCode ZB-XXXX-XXXX-XXXX-XXXX [-Customer "客户名称"] [-Days 30]
   ./license-tool.sh -MachineCode ZB-XXXX-XXXX-XXXX-XXXX [-Customer "客户名称"] [-ExpiresAt 2027-12-31] [-OutputPath license.json]
 
 参数（同时支持 --machine-code / --customer 等长参数）：
@@ -49,7 +52,8 @@ zebra-bridge 离线许可证签发脚本（macOS / Linux）
   -Customer <名称>        客户名称（显示在授权信息中）
   -Email <邮箱>           客户邮箱
   -LicenseId <编号>       自定义许可证编号；留空自动生成 12 位编号
-  -ExpiresAt <yyyy-MM-dd> 到期日（UTC）；省略或留空表示永久授权
+  -Days <天数>            自定义有效天数（正整数），到期日 = 签发当日（UTC）+ 天数
+  -ExpiresAt <yyyy-MM-dd> 指定到期日（UTC）；与 -Days 二选一，都省略表示永久授权
   -OutputPath <路径>      输出文件，默认 ./license.json
   -PrivateKeyPath <路径>  私钥路径，默认 ~/.zebra-bridge-license/private-key.xml
                           支持 .NET RSA XML 格式（.xml）或 PEM 格式（.pem）
@@ -57,7 +61,9 @@ zebra-bridge 离线许可证签发脚本（macOS / Linux）
 
 示例：
   ./license-tool.sh -MachineCode ZB-1A2B-3C4D-5E6F-7081 -Customer "示例客户" \
-    -Email customer@example.com -ExpiresAt 2027-12-31 -OutputPath ./issued/license.json
+    -Email customer@example.com -Days 30 -OutputPath ./issued/license.json
+  ./license-tool.sh -MachineCode ZB-1A2B-3C4D-5E6F-7081 -Customer "示例客户" \
+    -ExpiresAt 2027-12-31 -OutputPath ./issued/license.json
 
 说明：
   1. 需要系统自带的 sh、perl、openssl（macOS 默认均自带，无需安装 PowerShell）。
@@ -84,6 +90,8 @@ while [ $# -gt 0 ]; do
     -LicenseId=*|--license-id=*) LicenseId="${1#*=}"; shift ;;
     -ExpiresAt|--expires-at) need_arg "$@"; ExpiresAt="$2"; shift 2 ;;
     -ExpiresAt=*|--expires-at=*) ExpiresAt="${1#*=}"; shift ;;
+    -Days|--days|-ValidDays|--valid-days) need_arg "$@"; Days="$2"; shift 2 ;;
+    -Days=*|--days=*|-ValidDays=*|--valid-days=*) Days="${1#*=}"; shift ;;
     -OutputPath|--output|-o) need_arg "$@"; OutputPath="$2"; shift 2 ;;
     -OutputPath=*|--output=*) OutputPath="${1#*=}"; shift ;;
     -PrivateKeyPath|--private-key) need_arg "$@"; PrivateKeyPath="$2"; shift 2 ;;
@@ -135,6 +143,7 @@ check_single_line "客户名称" "$Customer"
 check_single_line "邮箱" "$Email"
 check_single_line "许可证编号" "$LicenseId"
 check_single_line "到期日期" "$ExpiresAt"
+check_single_line "有效天数" "$Days"
 
 # 机器码规范化：ZB-XXXX-XXXX-XXXX-XXXX（不区分大小写，横线可省略）
 mc_upper=$(printf '%s' "$MachineCode" | LC_ALL=C tr '[:lower:]' '[:upper:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -155,10 +164,29 @@ if [ -z "$license_id_val" ]; then
 fi
 
 expires_val=$(strip_ws "$ExpiresAt")
+days_val=$(strip_ws "$Days")
+if [ -n "$days_val" ]; then
+  [ -z "$expires_val" ] || die "不能同时指定 -Days 和 -ExpiresAt，请只保留其中一个"
+  case "$days_val" in
+    *[!0-9]*) die "有效天数应为正整数（例如 7、30、365）" ;;
+  esac
+  days_num=$(printf '%s' "$days_val" | sed 's/^0*//')
+  [ -n "$days_num" ] || die "有效天数应为 1 到 36500 之间的整数"
+  [ "${#days_num}" -le 5 ] || die "有效天数应为 1 到 36500 之间的整数"
+  if [ "$days_num" -lt 1 ] || [ "$days_num" -gt 36500 ]; then
+    die "有效天数应为 1 到 36500 之间的整数"
+  fi
+  today_utc=$(date -u "+%Y-%m-%d")
+  expires_val=$(perl -MTime::Local=timegm -MPOSIX=strftime -e '
+    my ($y, $m, $d, $n) = @ARGV;
+    my $t = timegm(12, 0, 0, $d, $m - 1, $y) + $n * 86400;
+    print strftime("%Y-%m-%d", gmtime($t));
+  ' "${today_utc%%-*}" "$(printf '%s' "$today_utc" | cut -d- -f2)" "${today_utc##*-}" "$days_num") || die "计算到期日期失败"
+fi
 if [ -n "$expires_val" ]; then
   case "$expires_val" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-    *) die "到期日期格式应为 yyyy-MM-dd（例如 2027-12-31）；留空或省略表示永久授权" ;;
+    *) die "到期日期格式应为 yyyy-MM-dd（例如 2027-12-31）；或用 -Days 指定有效天数；都省略表示永久授权" ;;
   esac
   parsed_date=""
   if parsed_date=$(date -u -j -f "%Y-%m-%d" "$expires_val" "+%Y-%m-%d" 2>/dev/null); then
@@ -319,7 +347,11 @@ else
 fi
 printf '  机器码：%s\n' "$mc_norm"
 if [ -n "$expires_val" ]; then
-  printf '  有效期：%s\n' "$expires_val"
+  if [ -n "$days_val" ]; then
+    printf '  有效期：%s（自签发起 %s 天）\n' "$expires_val" "$days_num"
+  else
+    printf '  有效期：%s\n' "$expires_val"
+  fi
 else
   printf '  有效期：永久\n'
 fi
