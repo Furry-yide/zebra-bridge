@@ -36,6 +36,11 @@ $script:scannerList   = @()
 $script:activeScanner = $null
 $script:lastGoodKey   = ""
 $script:lastError     = $null
+# Session-only state (kept in memory; cleared automatically when the service restarts)
+$script:history       = New-Object System.Collections.ArrayList
+$script:currentInfo   = $null
+$script:previousInfo  = $null
+$script:lastChangeAt  = $null
 
 # ==================== SDK connection ====================
 function New-CoreScannerCom {
@@ -189,28 +194,174 @@ function Escape-Json([string]$s) {
     return $s.Replace('\','\\').Replace('"','\"').Replace("`n",'\n').Replace("`r",'\r').Replace("`t",'\t')
 }
 
+function Format-MacColon($bytes) {
+    if (-not $bytes -or $bytes.Count -lt 6) { return "" }
+    return (($bytes | ForEach-Object { "{0:X2}" -f $_ }) -join ':')
+}
+
+function New-DeviceSnapshot($info, $scanner) {
+    $model = ""
+    $scannerId = ""
+    if ($scanner) {
+        $model = [string]$scanner.model
+        $scannerId = [string]$scanner.id
+    }
+    $bytes = @()
+    if ($info.macBytes) { $bytes = @($info.macBytes) }
+    return [pscustomobject]@{
+        serialNumber = [string]$info.serialNumber
+        macBytes     = $bytes
+        macHex       = [string]$info.macHex
+        macColon     = (Format-MacColon $bytes)
+        pairingCode  = [string]$info.pairingCode
+        model        = $model
+        scannerId    = $scannerId
+        at           = (Get-Date).ToString("o")
+    }
+}
+
+function Build-DeviceSnapshotJson($snap) {
+    if (-not $snap) { return "null" }
+    $sn = Escape-Json ([string]$snap.serialNumber)
+    $bytesCsv = ""
+    if ($snap.macBytes -and $snap.macBytes.Count -gt 0) {
+        $bytesCsv = (($snap.macBytes | ForEach-Object { "$_" }) -join ",")
+    }
+    $macHex    = Escape-Json ([string]$snap.macHex)
+    $macColon  = Escape-Json ([string]$snap.macColon)
+    $pairing   = Escape-Json ([string]$snap.pairingCode)
+    $model     = Escape-Json ([string]$snap.model)
+    $scannerId = Escape-Json ([string]$snap.scannerId)
+    $at        = Escape-Json ([string]$snap.at)
+    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","macColon":"' + $macColon + '","pairingCode":"' + $pairing + '","model":"' + $model + '","scannerId":"' + $scannerId + '","at":"' + $at + '"}'
+}
+
+function Build-HistoryEntryJson($h) {
+    if (-not $h) { return "null" }
+    $sn = Escape-Json ([string]$h.serialNumber)
+    $bytesCsv = ""
+    if ($h.macBytes -and $h.macBytes.Count -gt 0) {
+        $bytesCsv = (($h.macBytes | ForEach-Object { "$_" }) -join ",")
+    }
+    $macHex     = Escape-Json ([string]$h.macHex)
+    $macColon   = Escape-Json ([string]$h.macColon)
+    $pairing    = Escape-Json ([string]$h.pairingCode)
+    $model      = Escape-Json ([string]$h.model)
+    $scannerId  = Escape-Json ([string]$h.scannerId)
+    $firstSeen  = Escape-Json ([string]$h.firstSeen)
+    $lastSeen   = Escape-Json ([string]$h.lastSeen)
+    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","macColon":"' + $macColon + '","pairingCode":"' + $pairing + '","model":"' + $model + '","scannerId":"' + $scannerId + '","firstSeen":"' + $firstSeen + '","lastSeen":"' + $lastSeen + '"}'
+}
+
 function Build-Json($info) {
-    $sn = Escape-Json $info.serialNumber
+    $sn = Escape-Json ([string]$info.serialNumber)
     $bytesCsv = ""
     if ($info.macBytes -and $info.macBytes.Count -gt 0) {
         $bytesCsv = (($info.macBytes | ForEach-Object { "$_" }) -join ",")
     }
-    $macHex  = Escape-Json $info.macHex
-    $pairing = Escape-Json $info.pairingCode
-    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","pairingCode":"' + $pairing + '"}'
+    $macHex  = Escape-Json ([string]$info.macHex)
+    $pairing = Escape-Json ([string]$info.pairingCode)
+
+    $changed = "false"
+    if ($info.ContainsKey('changed') -and $info['changed']) { $changed = "true" }
+    $changeId = ""
+    if ($info.ContainsKey('changeId') -and $info['changeId']) {
+        $changeId = Escape-Json ([string]$info['changeId'])
+    }
+    $prevJson = "null"
+    if ($info.ContainsKey('previous') -and $info['previous']) {
+        $prevJson = Build-DeviceSnapshotJson ($info['previous'])
+    }
+
+    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","pairingCode":"' + $pairing + '","changed":' + $changed + ',"changeId":"' + $changeId + '","previous":' + $prevJson + '}'
+}
+
+function Build-HistoryJson {
+    $parts = @()
+    foreach ($h in $script:history) {
+        $parts += (Build-HistoryEntryJson $h)
+    }
+    $devicesJson = '[' + ($parts -join ',') + ']'
+    return '{"ok":true,"count":' + $script:history.Count + ',"devices":' + $devicesJson + '}'
 }
 
 function Build-StatusJson($st) {
     $obj = @{
-        ok          = $st.ok
-        connected   = $st.connected
-        ready       = $st.ready
-        scanners    = [object[]]$st.scanners
-        active      = $st.active
-        lastGoodKey = $st.lastGoodKey
-        error       = $st.error
+        ok           = $st.ok
+        connected    = $st.connected
+        ready        = $st.ready
+        scanners     = [object[]]$st.scanners
+        active       = $st.active
+        lastGoodKey  = $st.lastGoodKey
+        historyCount = $st.historyCount
+        error        = $st.error
     }
     return ($obj | ConvertTo-Json -Depth 6 -Compress)
+}
+
+# ---------- Session history / mainboard change tracking ----------
+function Add-HistorySnapshot($snap) {
+    $id = $snap.serialNumber + "|" + $snap.macHex
+    for ($i = 0; $i -lt $script:history.Count; $i++) {
+        $h = $script:history[$i]
+        if (([string]$h.serialNumber + "|" + [string]$h.macHex) -eq $id) {
+            $h.lastSeen  = $snap.at
+            $h.model     = $snap.model
+            $h.scannerId = $snap.scannerId
+            $script:history.RemoveAt($i)
+            $script:history.Insert(0, $h)
+            return
+        }
+    }
+    $entry = [pscustomobject]@{
+        serialNumber = $snap.serialNumber
+        macBytes     = $snap.macBytes
+        macHex       = $snap.macHex
+        macColon     = $snap.macColon
+        pairingCode  = $snap.pairingCode
+        model        = $snap.model
+        scannerId    = $snap.scannerId
+        firstSeen    = $snap.at
+        lastSeen     = $snap.at
+    }
+    $script:history.Insert(0, $entry)
+}
+
+function Register-DeviceRead($info, $scanner) {
+    $snap = New-DeviceSnapshot $info $scanner
+    $id = $snap.serialNumber + "|" + $snap.macHex
+
+    $currentId = ""
+    if ($script:currentInfo) {
+        $currentId = [string]$script:currentInfo.serialNumber + "|" + [string]$script:currentInfo.macHex
+    }
+    if ($script:currentInfo -and $id -ne $currentId) {
+        # Different mainboard detected: remember the previous one for the UI notice
+        $script:previousInfo = $script:currentInfo
+        $script:lastChangeAt = $snap.at
+    }
+    $script:currentInfo = $snap
+    Add-HistorySnapshot $snap
+
+    $changed = $false
+    if ($script:previousInfo) {
+        $prevId = [string]$script:previousInfo.serialNumber + "|" + [string]$script:previousInfo.macHex
+        if ($prevId -ne $id) { $changed = $true }
+    }
+    $changeId = ""
+    if ($script:lastChangeAt) { $changeId = [string]$script:lastChangeAt }
+
+    $info['changed']  = $changed
+    $info['previous'] = $script:previousInfo
+    $info['changeId'] = $changeId
+}
+
+function Clear-DeviceHistory {
+    $count = $script:history.Count
+    $script:history.Clear()
+    $script:previousInfo = $null
+    $script:lastChangeAt = $null
+    return $count
 }
 
 # ==================== Query device info ====================
@@ -341,6 +492,7 @@ function Get-DeviceInfo {
                         $result = Read-ScannerDeviceInfo $cand
                         $script:lastGoodKey = Get-ScannerKey $cand
                         $script:lastError   = $null
+                        Register-DeviceRead $result $cand
                         Write-Host "[SDK] Switched to SNAPI (ID=$($cand.id), type=$($cand.type)); device info read OK"
                         return $result
                     } catch {
@@ -357,6 +509,7 @@ function Get-DeviceInfo {
             $result = Read-ScannerDeviceInfo $active
             $script:lastGoodKey = Get-ScannerKey $active
             $script:lastError = $null
+            Register-DeviceRead $result $active
             return $result
         } catch {
             $lastErr = $_.Exception.Message
@@ -392,13 +545,14 @@ function Get-BridgeStatus {
 
     $key = Get-ScannerKey $script:activeScanner
     return @{
-        ok          = ($null -eq $err)
-        connected   = ($null -ne $script:activeScanner)
-        ready       = ($null -ne $script:activeScanner -and $key -ne "" -and $script:lastGoodKey -eq $key)
-        scanners    = @($script:scannerList)
-        active      = $script:activeScanner
-        lastGoodKey = $script:lastGoodKey
-        error       = $err
+        ok           = ($null -eq $err)
+        connected    = ($null -ne $script:activeScanner)
+        ready        = ($null -ne $script:activeScanner -and $key -ne "" -and $script:lastGoodKey -eq $key)
+        scanners     = @($script:scannerList)
+        active       = $script:activeScanner
+        lastGoodKey  = $script:lastGoodKey
+        historyCount = $script:history.Count
+        error        = $err
     }
 }
 
@@ -460,9 +614,10 @@ try {
 
 Write-Host "========================================"
 Write-Host " Zebra bridge service started"
-Write-Host " Web UI:     http://127.0.0.1:$PORT/"
-Write-Host " Device API: http://127.0.0.1:$PORT/deviceinfo"
-Write-Host " Status API: http://127.0.0.1:$PORT/status"
+Write-Host " Web UI:      http://127.0.0.1:$PORT/"
+Write-Host " Device API:  http://127.0.0.1:$PORT/deviceinfo"
+Write-Host " Status API:  http://127.0.0.1:$PORT/status"
+Write-Host " History API: http://127.0.0.1:$PORT/history"
 Write-Host " Press Ctrl+C to stop"
 Write-Host "========================================"
 
@@ -483,7 +638,7 @@ try {
             $method = $req.HttpMethod
 
             $res.Headers.Add("Access-Control-Allow-Origin","*")
-            $res.Headers.Add("Access-Control-Allow-Methods","GET, OPTIONS")
+            $res.Headers.Add("Access-Control-Allow-Methods","GET, POST, DELETE, OPTIONS")
             $res.Headers.Add("Access-Control-Allow-Headers","Content-Type")
             $res.Headers.Add("Cache-Control","no-store")
 
@@ -500,6 +655,14 @@ try {
                 } else {
                     Send-Json $res 404 '{"error":"index.html not found"}'
                 }
+            } elseif ($path -eq "/history" -and $method -eq "GET") {
+                $json = Build-HistoryJson
+                Send-Json $res 200 $json
+                Write-Host "[GET] /history -> 200 ($($script:history.Count) device(s))"
+            } elseif (($path -eq "/history" -and ($method -eq "DELETE" -or $method -eq "POST")) -or ($path -eq "/history/clear" -and $method -eq "POST")) {
+                $cleared = Clear-DeviceHistory
+                Send-Json $res 200 ('{"ok":true,"cleared":' + $cleared + '}')
+                Write-Host "[HTTP] $method $path -> history cleared ($cleared device(s))"
             } elseif ($path -eq "/status" -and $method -eq "GET") {
                 try {
                     $st = Get-BridgeStatus

@@ -44,6 +44,33 @@
 
   #barcodeCanvas { display:block; margin-top:10px; max-width:100%; border:1px solid #e2e8f0; border-radius:10px; background:#fff; }
 
+  /* 主板变更提示 */
+  .change-banner { background:#fff7ed; border:1.5px solid #fdba74; border-radius:16px; padding:14px 16px; margin-bottom:18px; }
+  .change-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:700; color:#9a3412; font-size:.92rem; margin-bottom:10px; flex-wrap:wrap; }
+  .change-sub { font-size:.78rem; color:#9a3412; margin-bottom:10px; }
+  .change-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px; }
+  .change-item { background:#fff; border:1px solid #fed7aa; border-radius:10px; padding:8px 12px; }
+  .change-item .k { font-size:.7rem; color:#9a3412; font-weight:700; letter-spacing:.03em; text-transform:uppercase; margin-bottom:3px; }
+  .change-item .v { font-family:'JetBrains Mono','Fira Code',monospace; font-size:.88rem; color:#7c2d12; word-break:break-all; }
+
+  /* 历史连接设备 */
+  .history-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
+  .history-hint { font-size:.78rem; color:#64748b; }
+  .count-badge { display:inline-block; min-width:22px; text-align:center; background:#e2e8f0; color:#334155; border-radius:999px; padding:1px 8px; font-size:.75rem; font-weight:700; }
+  .history-list { display:flex; flex-direction:column; gap:10px; }
+  .history-item { background:#f8fafc; border:1.5px solid #e9eef3; border-radius:16px; padding:12px 16px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .history-main { flex:1 1 320px; min-width:0; }
+  .history-line1 { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+  .history-serial { font-family:'JetBrains Mono','Fira Code',monospace; font-weight:700; color:#0f172a; font-size:.95rem; word-break:break-all; }
+  .badge { background:#e0e7ff; color:#3730a3; border-radius:999px; padding:2px 9px; font-size:.72rem; font-weight:700; }
+  .history-meta { font-family:'JetBrains Mono','Fira Code',monospace; font-size:.78rem; color:#475569; word-break:break-all; line-height:1.6; }
+  .history-meta .meta-label { font-family:system-ui,'Segoe UI',Roboto,sans-serif; color:#64748b; font-weight:600; }
+  .history-meta .meta-val { color:#0f172a; font-weight:700; }
+  .history-time { font-size:.74rem; color:#94a3b8; margin-top:4px; }
+  .history-empty { color:#94a3b8; font-size:.85rem; padding:14px; text-align:center; border:1.5px dashed #dbe3ee; border-radius:16px; }
+  button.danger { color:#b91c1c; border-color:#fecaca; }
+  button.danger:hover { background:#fef2f2; border-color:#fca5a5; }
+
   .err { color:#b91c1c; background:#fee2e2; padding:8px 14px; border-radius:30px; font-size:.85rem; font-weight:500; display:inline-block; margin-top:8px; }
   .note { font-size:.78rem; color:#7b8a9e; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px; line-height:1.6; }
   .note b { color:#475569; }
@@ -63,6 +90,16 @@
     <span class="dot" id="connDot"></span>
     <span class="conn-text" id="connText">本地服务未连接</span>
     <button class="primary small" id="fetchBtn">🔌 从本地服务获取</button>
+  </div>
+
+  <!-- 主板变更提示 -->
+  <div class="change-banner" id="changeBanner" style="display:none;">
+    <div class="change-head">
+      <span>⚠️ 检测到主板信息已变更</span>
+      <button class="small" id="dismissChangeBtn">知道了</button>
+    </div>
+    <div class="change-sub" id="changeSub"></div>
+    <div class="change-grid" id="changeGrid"></div>
   </div>
 
   <!-- 输入区 -->
@@ -111,12 +148,23 @@
     <canvas id="barcodeCanvas" width="10" height="10"></canvas>
   </div>
 
+  <div class="section-title">🕘 历史连接设备 <span class="count-badge" id="historyCount">0</span></div>
+  <div class="history-toolbar">
+    <span class="history-hint">记录本次服务运行期间成功读取过的设备；服务重启后自动清空，也可手动清除。</span>
+    <div class="row" style="margin:0;">
+      <button class="small" id="refreshHistoryBtn">🔄 刷新</button>
+      <button class="small danger" id="clearHistoryBtn">🗑️ 清除历史</button>
+    </div>
+  </div>
+  <div class="history-list" id="historyList"><div class="history-empty">暂无历史设备</div></div>
+
   <div id="errorMsg" class="err" style="display:none;"></div>
 
   <div class="note">
     <b>自动模式</b>：点击“从本地服务获取”，前端会请求 <code>http://127.0.0.1:8787/deviceinfo</code>，期望返回
     <code>{"serialNumber":"...","macBytes":[148,...],"macHex":"0x94 ...","pairingCode":"^3B..."}</code>。<br>
-    页面每 1.5 秒轮询 <code>http://127.0.0.1:8787/status</code> 监听主板热插拔，检测到新主板后自动请求 <code>/deviceinfo</code>。<br>
+    页面每 1.5 秒轮询 <code>http://127.0.0.1:8787/status</code> 监听主板热插拔，检测到新主板后自动请求 <code>/deviceinfo</code>；主板变化时会提示并显示上一个版本的主板信息。<br>
+    历史设备通过 <code>GET /history</code> 获取，点击“清除历史”会调用 <code>DELETE /history</code>；历史只保存在本地服务内存中，重启服务后自动清空。<br>
     底座若处于 USB HID 键盘模式，本地服务会自动通过 CoreScanner 将它切换为 SNAPI 模式（与 123Scan 打开时的行为一致），<b>无需打开 123Scan</b>。<br>
     <b>手动模式</b>：直接粘贴 SDK 读到的 RSM 541 字节，序列号可手填或留空。<br>
     <b>提示</b>：配对条码格式以你扫描器型号的官方文档或 123Scan 为准，本工具用于快速验证。
@@ -372,6 +420,48 @@
     return '已检测到主板 ' + scannerLabel(scanner) + '，等待激活后自动重新获取...' + extra;
   }
 
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function infoMacColon(d) {
+    if (!d) return '';
+    if (d.macColon) return d.macColon;
+    if (Array.isArray(d.macBytes) && d.macBytes.length) {
+      return d.macBytes.map(b => Number(b).toString(16).padStart(2, '0').toUpperCase()).join(':');
+    }
+    let hex = '';
+    if (d.macHex) hex = String(d.macHex).replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+    if (hex.length !== 12 && d.pairingCode) {
+      const m = String(d.pairingCode).match(/\^3B([0-9A-Fa-f]{12})/);
+      if (m) hex = m[1].toUpperCase();
+    }
+    if (hex.length === 12) return hex.match(/.{2}/g).join(':');
+    return d.macHex || '';
+  }
+
+  function infoPairingCode(d) {
+    if (!d) return '';
+    if (d.pairingCode) return d.pairingCode;
+    if (d.macHex) {
+      const hex = String(d.macHex).replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      if (hex.length === 12) return '^3B' + hex;
+    }
+    const compact = infoMacColon(d).replace(/:/g, '');
+    return compact ? '^3B' + compact : '';
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
   function fillFromDeviceInfo(data) {
     // 序列号
     if (data.serialNumber) {
@@ -415,11 +505,13 @@
       }
       const data = await res.json();
       fillFromDeviceInfo(data);
+      renderChangeBanner(data);
       errBox.style.display = 'none';
       currentDeviceKey = targetKey || scannerKey(lastActiveScanner) || currentDeviceKey;
       pendingKey = '';
       lastAttemptAt = 0;
       lastAutoError = '';
+      refreshHistory();
       if (!auto) setConn('on', '本地服务已连接 · 数据已载入');
       return true;
     } catch (e) {
@@ -441,6 +533,137 @@
 
   fetchBtn.addEventListener('click', () => { fetchDeviceInfo(false); });
 
+  // ---------- 主板变更提示 ----------
+  let currentChangeId = '';
+  let dismissedChangeId = '';
+
+  function renderChangeBanner(data) {
+    const banner = $('changeBanner');
+    if (!data || !data.changed || !data.previous) {
+      banner.style.display = 'none';
+      currentChangeId = '';
+      return;
+    }
+    const prev = data.previous;
+    const cid = String(data.changeId || ((prev.serialNumber || '') + '->' + (data.serialNumber || '')));
+    currentChangeId = cid;
+    if (dismissedChangeId === cid) {
+      banner.style.display = 'none';
+      return;
+    }
+
+    const curLabel = [data.serialNumber || '未知序列号', infoMacColon(data)].filter(Boolean).join(' / ');
+    $('changeSub').textContent = '当前主板已更新为 ' + curLabel + '，以下是上一个版本的主板信息：';
+
+    const grid = $('changeGrid');
+    grid.innerHTML = '';
+    const items = [
+      ['上一个版本序列号', prev.serialNumber || '—'],
+      ['上一个版本蓝牙 MAC', infoMacColon(prev) || '—'],
+      ['上一个版本配对码', infoPairingCode(prev) || '—']
+    ];
+    if (prev.model) items.push(['上一个版本型号', prev.model]);
+    if (prev.at) items.push(['上一个版本记录时间', formatTime(prev.at)]);
+    for (const [k, v] of items) {
+      const item = makeEl('div', 'change-item');
+      item.appendChild(makeEl('div', 'k', k));
+      item.appendChild(makeEl('div', 'v', v));
+      grid.appendChild(item);
+    }
+    banner.style.display = 'block';
+  }
+
+  $('dismissChangeBtn').addEventListener('click', () => {
+    dismissedChangeId = currentChangeId;
+    $('changeBanner').style.display = 'none';
+  });
+
+  // ---------- 历史连接设备 ----------
+  let lastHistoryCount = -1;
+
+  function renderHistory(devices) {
+    const list = $('historyList');
+    const arr = Array.isArray(devices) ? devices : [];
+    $('historyCount').textContent = String(arr.length);
+    list.innerHTML = '';
+    if (!arr.length) {
+      list.appendChild(makeEl('div', 'history-empty', '暂无历史设备'));
+      return;
+    }
+    for (const d of arr) {
+      const item = makeEl('div', 'history-item');
+      const main = makeEl('div', 'history-main');
+
+      const line1 = makeEl('div', 'history-line1');
+      line1.appendChild(makeEl('span', 'history-serial', d.serialNumber || '未知序列号'));
+      if (d.model) line1.appendChild(makeEl('span', 'badge', d.model));
+      main.appendChild(line1);
+
+      const meta = makeEl('div', 'history-meta');
+      meta.appendChild(makeEl('span', 'meta-label', 'MAC：'));
+      meta.appendChild(makeEl('span', 'meta-val', infoMacColon(d) || '—'));
+      meta.appendChild(makeEl('span', 'meta-label', ' · 配对码：'));
+      meta.appendChild(makeEl('span', 'meta-val', infoPairingCode(d) || '—'));
+      main.appendChild(meta);
+
+      const times = [];
+      if (d.firstSeen) times.push('首次：' + formatTime(d.firstSeen));
+      if (d.lastSeen) times.push('最近：' + formatTime(d.lastSeen));
+      if (times.length) main.appendChild(makeEl('div', 'history-time', times.join(' · ')));
+
+      item.appendChild(main);
+
+      const loadBtn = makeEl('button', 'small', '载入');
+      loadBtn.type = 'button';
+      loadBtn.addEventListener('click', () => {
+        fillFromDeviceInfo(d);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+      item.appendChild(loadBtn);
+      list.appendChild(item);
+    }
+  }
+
+  async function refreshHistory() {
+    const list = $('historyList');
+    try {
+      const res = await fetch(apiUrl('/history'), { method: 'GET', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const devices = Array.isArray(data) ? data : (Array.isArray(data.devices) ? data.devices : []);
+      renderHistory(devices);
+      lastHistoryCount = devices.length;
+      return true;
+    } catch (e) {
+      $('historyCount').textContent = '?';
+      list.innerHTML = '';
+      list.appendChild(makeEl('div', 'history-empty', '无法获取历史设备：' + e.message));
+      return false;
+    }
+  }
+
+  $('refreshHistoryBtn').addEventListener('click', () => { refreshHistory(); });
+  $('clearHistoryBtn').addEventListener('click', async () => {
+    if (!window.confirm('确定要清除全部历史连接设备吗？')) return;
+    const errBox = $('errorMsg');
+    errBox.style.display = 'none';
+    try {
+      const res = await fetch(apiUrl('/history'), { method: 'DELETE' });
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        try { const err = await res.json(); if (err && err.error) msg = err.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      renderChangeBanner(null);
+      dismissedChangeId = '';
+      lastHistoryCount = -1;
+      await refreshHistory();
+    } catch (e) {
+      errBox.textContent = '清除历史失败：' + e.message;
+      errBox.style.display = 'inline-block';
+    }
+  });
+
   async function requestStatus() {
     const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -459,6 +682,10 @@
         currentDeviceKey = '';
         pendingKey = '';
         lastAttemptAt = 0;
+      }
+
+      if (typeof st.historyCount === 'number' && st.historyCount !== lastHistoryCount) {
+        refreshHistory();
       }
 
       const scanners = Array.isArray(st.scanners) ? st.scanners : [];
@@ -541,6 +768,7 @@
   window.addEventListener('load', () => {
     update();
     setConn('', '正在连接本地服务...');
+    refreshHistory();
     checkStatus();
     setInterval(checkStatus, POLL_MS);
   });

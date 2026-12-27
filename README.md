@@ -18,9 +18,10 @@ zebra-bridge 做的事：
    - **RSM 534**：主板序列号（Serial Number）
    - **RSM 541**：蓝牙 MAC 地址（Bluetooth MAC）
 2. 底座如果处于 USB HID 键盘模式，自动静默切换为 **SNAPI** 模式（与 123Scan 打开时的行为一致），**无需打开 123Scan**。
-3. 在本机起一个 HTTP 服务（默认 `127.0.0.1:8787`），提供 `/status`、`/deviceinfo` 两个 JSON 接口，任何脚本/系统都能方便地集成。
+3. 在本机起一个 HTTP 服务（默认 `127.0.0.1:8787`），提供 `/status`、`/deviceinfo`、`/history` 等 JSON 接口，任何脚本/系统都能方便地集成。
 4. 内置网页 UI：自动/手动两种方式获取数据，实时转换出多种格式的 MAC、`^3B` 配对码，并渲染 Code 128 配对条码，支持一键复制。
-5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新。
+5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新；检测到主板变化时会提示，并展示上一个版本的主板信息。
+6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
 
 ```
 ┌─────────────┐   COM (ExecCommand)   ┌──────────────────┐   HTTP 127.0.0.1:8787   ┌───────────────┐
@@ -101,9 +102,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 ```
 ========================================
  Zebra bridge service started
- Web UI:     http://127.0.0.1:8787/
- Device API: http://127.0.0.1:8787/deviceinfo
- Status API: http://127.0.0.1:8787/status
+ Web UI:      http://127.0.0.1:8787/
+ Device API:  http://127.0.0.1:8787/deviceinfo
+ Status API:  http://127.0.0.1:8787/status
+ History API: http://127.0.0.1:8787/history
  Press Ctrl+C to stop
 ========================================
 ```
@@ -137,12 +139,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    | 配对条码 | Code 128 | START B + **FNC3** + `B` + MAC 字符 + 校验位 + STOP，图上标注 `^3B...` |
 
    每一项都带有 **复制** 按钮。点击 **「📋 填入示例」** 可快速体验转换效果，**「🗑️ 清空」** 重置输入。
+4. **主板变更提示**
+   - 当读取到的主板与上一次不同（序列号或蓝牙 MAC 变化）时，页面顶部会出现橙色提示条，说明主板信息已变更，并列出**上一个版本**的序列号、蓝牙 MAC、配对码（以及型号和记录时间）。
+   - 可通过提示条上的 **「知道了」** 暂时收起；下一次主板变化会再次提示。
+5. **历史连接设备**
+   - 页面底部列出本次服务运行期间成功读取过的设备，包含序列号、型号、蓝牙 MAC、配对码、首次/最近读取时间，按最近读取排序。
+   - 每条记录可点击 **「载入」** 填回上方输入区；**「🔄 刷新」** 手动刷新列表；**「🗑️ 清除历史」** 清空列表及当前会话的上一个主板记录。
+   - 历史只保存在 `server.ps1` 进程内存中，**重启服务后自动清空**。
 
 > 注意：配对条码格式以你所用扫描器型号的官方文档或 123Scan 生成的为准，本工具用于快速获取与验证；正式配对前建议用手机扫码或实际扫码器测试确认。
 
 ### 方式二：HTTP API
 
-服务监听在本机回环地址，所有接口均为 `GET`，返回 `application/json; charset=utf-8`，并带有宽松的 CORS 头（`Access-Control-Allow-Origin: *`），可从任意本机页面或程序调用。
+服务监听在本机回环地址，主要接口为 `GET`（清除历史使用 `DELETE` / `POST`），返回 `application/json; charset=utf-8`，并带有宽松的 CORS 头（`Access-Control-Allow-Origin: *`，允许方法 `GET, POST, DELETE, OPTIONS`），可从任意本机页面或程序调用。
 
 #### `GET /deviceinfo` — 读取当前设备信息
 
@@ -153,9 +162,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
   "serialNumber": "7116000501003",
   "macBytes": [148, 251, 41, 4, 37, 211],
   "macHex": "0x94 0xFB 0x29 0x04 0x25 0xD3",
-  "pairingCode": "^3B94FB290425D3"
+  "pairingCode": "^3B94FB290425D3",
+  "changed": true,
+  "changeId": "2026-12-27T10:30:00.0000000+08:00",
+  "previous": {
+    "serialNumber": "7116000501001",
+    "macBytes": [148, 251, 41, 4, 37, 200],
+    "macHex": "0x94 0xFB 0x29 0x04 0x25 0xC8",
+    "macColon": "94:FB:29:04:25:C8",
+    "pairingCode": "^3B94FB290425C8",
+    "model": "STB3678",
+    "scannerId": "1",
+    "at": "2026-12-27T10:20:00.0000000+08:00"
+  }
 }
 ```
+
+| 字段 | 含义 |
+| --- | --- |
+| `serialNumber` / `macBytes` / `macHex` / `pairingCode` | 当前主板信息（与旧版一致） |
+| `changed` | 本次服务运行期间是否检测到过主板变更（且上一个主板与当前不同）。首次读取或重启后为 `false` |
+| `changeId` | 最近一次主板变更的时间标识，可用于区分不同的变更事件 |
+| `previous` | 上一个版本的主板快照；没有发生过变更时为 `null` |
 
 失败时（未连接设备、SDK 未就绪、切换模式超时等）返回 `503`：
 
@@ -164,6 +192,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 ```
 
 > 每次请求都会重新枚举设备。如果底座处于 HID 键盘模式，本次请求会等待其切换为 SNAPI 并读取数据（最长约 15 秒）。
+> 每次成功读取都会更新内存中的历史设备列表；当读取到的主板与上一次不同（序列号或蓝牙 MAC 变化）时，会记录变更并保留上一个版本的信息。
 
 调用示例：
 
@@ -202,6 +231,7 @@ console.log(info.serialNumber, info.pairingCode);
   ],
   "active": { "id": "1", "serial": "7116000501003", "model": "STB3678", "type": "SNAPI" },
   "lastGoodKey": "1|7116000501003|STB3678",
+  "historyCount": 2,
   "error": null
 }
 ```
@@ -214,7 +244,42 @@ console.log(info.serialNumber, info.pairingCode);
 | `scanners` | CoreScanner 枚举到的所有设备 |
 | `active` | 当前选中的设备（优先匹配 `$SCANNER_ID`，否则取第一台） |
 | `lastGoodKey` | 上次成功读取数据时的设备标识（`id\|serial\|model`），用于判断更换了主板 |
+| `historyCount` | 当前内存中的历史连接设备数量 |
 | `error` | 最近一次错误信息，正常时为 `null` |
+
+#### `GET /history` — 查看历史连接设备
+
+返回本次服务运行期间成功读取过的设备（同一序列号 + MAC 视为同一台设备，按最近读取排序）：
+
+```json
+{
+  "ok": true,
+  "count": 2,
+  "devices": [
+    {
+      "serialNumber": "7116000501003",
+      "macBytes": [148, 251, 41, 4, 37, 211],
+      "macHex": "0x94 0xFB 0x29 0x04 0x25 0xD3",
+      "macColon": "94:FB:29:04:25:D3",
+      "pairingCode": "^3B94FB290425D3",
+      "model": "STB3678",
+      "scannerId": "1",
+      "firstSeen": "2026-12-27T10:20:00.0000000+08:00",
+      "lastSeen": "2026-12-27T10:30:00.0000000+08:00"
+    }
+  ]
+}
+```
+
+#### `DELETE /history` — 手动清除历史连接设备
+
+清除历史列表，同时清空当前会话记录的上一个主板信息（不会断开设备，也不会清除当前设备状态）。也支持 `POST /history` 或 `POST /history/clear`。
+
+```json
+{ "ok": true, "cleared": 2 }
+```
+
+> 历史只保存在 `server.ps1` 的内存中，**重启服务后自动清空**，不会写入磁盘。
 
 #### 其他
 
@@ -275,6 +340,12 @@ console.log(info.serialNumber, info.pairingCode);
 **Q：支持哪些扫描器？**
 所有被 Zebra CoreScanner 识别、且支持 RSM 534 / 541 属性的设备（如实测的 STB3678 底座配 RSM 系列扫描器）。其他型号/固件若属性 ID 不同，可修改 `$ATTR_SERIAL`、`$ATTR_BT_MAC`。
 
+**Q：历史设备记录存在哪里？重启后会保留吗？**
+只保存在 `server.ps1` 进程内存中，不写磁盘，**重启服务/电脑后自动清空**；也可以在页面上点击「清除历史」或调用 `DELETE /history` 手动清除。
+
+**Q：怎么判断主板换了？**
+每次成功读取时比较序列号（RSM 534）与蓝牙 MAC（RSM 541）：与上一次不同即视为主板变更，页面会弹出提示并展示上一个版本的序列号、MAC 和配对码，`/deviceinfo` 的 `changed` / `previous` 字段也会返回对应信息。清除历史会同时清除当前会话的上一个主板记录。
+
 ---
 
 ## 目录结构
@@ -283,7 +354,7 @@ console.log(info.serialNumber, info.pairingCode);
 zebra-bridge/
 ├── start.bat            # Windows 一键启动（检查驱动 → 启动服务 → 打开网页）
 ├── server.ps1           # HTTP 桥接服务（CoreScanner COM → JSON API）
-├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询）
+├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示）
 ├── sdk/
 │   ├── README.txt       # SDK 安装说明
 │   └── install-sdk.bat  # 静默安装脚本（需自行将官方安装包放入本目录）
@@ -297,7 +368,7 @@ zebra-bridge/
 ## 安全与隐私说明
 
 - 服务仅监听本机回环地址 `127.0.0.1` / `localhost`，不对局域网或公网开放，且不发送任何数据到外部网络。
-- 接口无鉴权、仅提供只读的 `GET` 接口；请勿将其直接暴露到不可信网络。
+- 接口无鉴权，除清除历史（`DELETE /history`）外均为只读 `GET`；请勿将其直接暴露到不可信网络。
 - 仓库不包含任何 Zebra 专有二进制文件、设备序列号或 MAC 等真实数据；示例中的数值均为演示用。
 
 ## 免责声明
