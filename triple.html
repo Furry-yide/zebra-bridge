@@ -156,7 +156,7 @@
         <button class="primary small" id="importLicenseBtn" type="button">导入许可证</button>
         <span class="print-result" id="licenseMsg"></span>
       </div>
-      <div class="hint">许可证绑定本机机器码，离线验签，无需联网。未授权时可读取主板和查看机器码，但无法保存打印设置或执行打印。</div>
+      <div class="hint">许可证绑定本机机器码，离线验签，无需联网。未授权时仅可查看机器码和导入许可证，无法读取主板信息、查看配置或执行打印。</div>
     </details>
   </div>
 
@@ -293,6 +293,7 @@
   // ---------- 离线授权 ----------
   let licenseStatus = null;
   let licenseUiReady = false;
+  let licenseAccessState = '';
 
   function showLicenseMsg(text, ok) {
     const el = $('licenseMsg');
@@ -332,9 +333,9 @@
     mcEl.textContent = machineCode;
     if (st.valid) {
       title.textContent = '软件已授权' + (st.customer ? ' · ' + st.customer : '');
-      sub.textContent = st.perpetual ? '永久授权，可正常使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
+      sub.textContent = st.perpetual ? '永久授权，可正常读取主板信息并使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
     } else {
-      title.textContent = '软件未授权，打印功能已锁定';
+      title.textContent = '软件未授权，设备信息与打印功能已锁定';
       sub.textContent = st.error || '请导入与本机机器码匹配的 license.json';
     }
     info.innerHTML = '';
@@ -356,6 +357,11 @@
     if (!licenseUiReady) {
       $('licenseDetails').open = !st.valid;
       licenseUiReady = true;
+    }
+    if (st.valid) {
+      activateLicenseAccess();
+    } else {
+      deactivateLicenseAccess();
     }
     updateControls();
   }
@@ -398,7 +404,6 @@
       renderLicense();
       showLicenseMsg('许可证导入成功' + (data.customer ? '：' + data.customer : ''), true);
       $('licenseInput').value = '';
-      await fetchTriple(false, false);
     } catch (e) {
       showLicenseMsg('导入失败：' + e.message, false);
     } finally {
@@ -456,6 +461,12 @@
   function renderSlots() {
     const grid = $('slotsGrid');
     grid.innerHTML = '';
+    if (!isLicensed()) {
+      $('slotProgress').textContent = '0 / 3';
+      $('slotProgress').className = 'badge';
+      grid.appendChild(makeEl('div', 'slot-empty', licenseStatus ? '软件未授权，无法读取主板信息' : '正在检查授权...'));
+      return;
+    }
     const slots = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots : [];
     const fields = pairingFields();
     const progress = (tripleState && tripleState.filledCount) || 0;
@@ -513,6 +524,10 @@
   function renderPreview() {
     const box = $('printPreview');
     box.innerHTML = '';
+    if (!isLicensed()) {
+      box.appendChild(makeEl('div', 'pv-empty', licenseStatus ? '软件未授权，无法读取槽位与配对码信息...' : '正在检查授权...'));
+      return;
+    }
     const slots = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots : [];
     const filled = slots.filter(s => s && s.filled).length;
     if (filled < 3) {
@@ -539,10 +554,10 @@
     const filled = (tripleState && tripleState.filledCount) || 0;
 
     const capBtn = $('captureNextBtn');
-    capBtn.disabled = captureBusy || !tripleState || complete;
+    capBtn.disabled = !licensed || captureBusy || !tripleState || complete;
     capBtn.textContent = captureBusy ? '⏳ 正在读取当前主板...' : '📥 读取当前主板（填入下一空槽）';
-    capBtn.title = complete ? '3 个槽位已满，请先清空或使用槽位内的「读取到此槽」覆盖' : '';
-    $('clearAllSlotsBtn').disabled = captureBusy || !tripleState || filled === 0;
+    capBtn.title = !licensed ? '请先导入有效许可证' : (complete ? '3 个槽位已满，请先清空或使用槽位内的「读取到此槽」覆盖' : '');
+    $('clearAllSlotsBtn').disabled = !licensed || captureBusy || !tripleState || filled === 0;
 
     const dot = $('printDot');
     const text = $('printReadyText');
@@ -551,7 +566,7 @@
       text.textContent = '正在检查授权...';
     } else if (!licensed) {
       dot.className = 'dot err';
-      text.textContent = '打印未授权：' + (licenseStatus.error || '请先导入许可证');
+      text.textContent = '软件未授权：' + (licenseStatus.error || '请先导入许可证') + '（设备信息与打印功能已锁定）';
     } else if (!tripleState) {
       dot.className = 'dot';
       text.textContent = '正在读取三联打印配置...';
@@ -583,6 +598,7 @@
     pBtn.title = !licensed ? '请先导入有效许可证' : (!complete ? '请先读取 3 块主板' : (!ready ? (tripleState.error || '打印设置未就绪') : ''));
 
     $('saveTripleSettingsBtn').disabled = !licensed || settingsBusy;
+    $('reloadTripleBtn').disabled = !licensed || settingsBusy;
     $('cfgTripleTemplateFile').disabled = !licensed || settingsBusy;
     $('cfgTripleTemplateFileLabel').className = 'file-btn' + (!licensed || settingsBusy ? ' disabled' : '');
     const tmplSel = $('tripleTemplateSelect');
@@ -697,10 +713,12 @@
   }
 
   async function fetchTriple(showMsg, forceForm) {
+    if (!isLicensed()) return false;
     try {
       const res = await fetch(apiUrl('/triple/state'), { method: 'GET', cache: 'no-store' });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      if (!isLicensed()) return false;
       applyTripleState(data, !!forceForm);
       if (showMsg) setSettingsMsg('已刷新三联打印配置', true);
       return true;
@@ -713,6 +731,7 @@
 
   async function captureSlot(slot) {
     if (captureBusy) return;
+    if (!isLicensed()) { setCaptureMsg('软件未授权，无法读取主板信息，请先导入有效许可证', false); return; }
     const current = (tripleState && tripleState.slots) ? tripleState.slots[slot - 1] : null;
     let targetSlot = slot;
     if (!targetSlot) {
@@ -752,6 +771,7 @@
 
   async function clearSlot(slot) {
     if (captureBusy) return;
+    if (!isLicensed()) { setCaptureMsg('软件未授权，无法清空槽位，请先导入有效许可证', false); return; }
     if (!slot) {
       if (!window.confirm('确定要清空全部 3 个主板槽位吗？')) return;
     }
@@ -990,13 +1010,76 @@
     return [s.model, s.serial].filter(Boolean).join(' / ') || ('ID ' + (s.id || '?'));
   }
   function isHidKbScanner(s) { return !!(s && /HIDKB/i.test(s.type || '')); }
+  // ---------- 授权访问控制：未授权时不发起任何设备/槽位/配置读取 ----------
+  async function activateLicenseAccess() {
+    if (licenseAccessState === 'active') return;
+    licenseAccessState = 'active';
+    tripleFormDirty = false;
+    offline = false;
+    setCaptureMsg('', true);
+    setSettingsMsg('', true);
+    setPrintResult('', true);
+    await fetchTriple(false, true);
+    checkStatus();
+  }
+
+  function deactivateLicenseAccess() {
+    if (licenseAccessState === 'locked') return;
+    licenseAccessState = 'locked';
+    tripleState = null;
+    tripleFormDirty = false;
+    captureBusy = false;
+    printBusy = false;
+    settingsBusy = false;
+    offline = false;
+
+    for (const id of ['cfgBartenderPath', 'cfgTripleTemplatePath', 'cfgField1', 'cfgField2', 'cfgField3']) {
+      const el = $(id);
+      if (el) el.value = '';
+    }
+    $('cfgPrinterName').innerHTML = '';
+    $('tripleTemplateSelect').innerHTML = '';
+    for (const id of ['cfgBartenderHint', 'cfgTripleTemplateHint', 'cfgPrinterHint']) {
+      const el = $(id);
+      if (el) {
+        el.className = 'hint warn';
+        el.textContent = '软件未授权，无法读取三联打印配置';
+      }
+    }
+    setCaptureMsg('软件未授权，无法读取主板信息', false);
+    setSettingsMsg('软件未授权，三联打印配置已锁定', false);
+    setPrintResult('', true);
+    setConn('err', '软件未授权 · 设备信息与打印功能已锁定');
+    renderSlots();
+    renderPreview();
+    updateControls();
+  }
+
   async function checkStatus() {
     if (statusBusy) return;
     statusBusy = true;
     try {
+      if (!licenseStatus) {
+        const ok = await fetchLicense(false);
+        if (!ok) {
+          if (!offline) {
+            offline = true;
+            setConn('err', '本地服务未连接（127.0.0.1:8787）');
+          }
+          return;
+        }
+      }
+      if (!isLicensed()) return;
       const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const err = new Error((data && data.error) || ('HTTP ' + res.status));
+        err.status = res.status;
+        err.code = data && data.code;
+        throw err;
+      }
       const st = await res.json();
+      if (!isLicensed()) return;
       if (offline) offline = false;
       const active = st.active || null;
       if (st.ok === false && !active) {
@@ -1014,6 +1097,10 @@
         setConn('on', '本地服务已连接 · 主板在线（' + label + '）');
       }
     } catch (e) {
+      if (e && e.code === 'LICENSE_INVALID') {
+        await fetchLicense(false);
+        return;
+      }
       if (!offline) {
         offline = true;
         setConn('err', '本地服务未连接（127.0.0.1:8787）');
@@ -1024,10 +1111,8 @@
   }
 
   window.addEventListener('load', () => {
-    setConn('', '正在连接本地服务...');
+    setConn('', '正在检查授权...');
     fetchLicense(false);
-    fetchTriple(false, true);
-    checkStatus();
     setInterval(checkStatus, POLL_MS);
     setInterval(() => fetchLicense(false), 60000);
   });

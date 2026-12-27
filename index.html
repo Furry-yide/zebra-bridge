@@ -580,6 +580,7 @@
   // ---------- 离线授权许可 ----------
   let licenseStatus = null;
   let licenseUiReady = false;
+  let licenseAccessState = '';
 
   function showLicenseMsg(text, ok) {
     const el = $('licenseMsg');
@@ -622,9 +623,9 @@
     mcEl.textContent = machineCode;
     if (st.valid) {
       title.textContent = '软件已授权' + (st.customer ? ' · ' + st.customer : '');
-      sub.textContent = st.perpetual ? '永久授权，可正常使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
+      sub.textContent = st.perpetual ? '永久授权，可正常读取设备信息并使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
     } else {
-      title.textContent = '软件未授权，打印功能已锁定';
+      title.textContent = '软件未授权，设备信息与打印功能已锁定';
       sub.textContent = st.error || '请导入与本机机器码匹配的 license.json';
     }
     info.innerHTML = '';
@@ -646,6 +647,11 @@
     if (!licenseUiReady) {
       $('licenseDetails').open = !st.valid;
       licenseUiReady = true;
+    }
+    if (st.valid) {
+      activateLicenseAccess();
+    } else {
+      deactivateLicenseAccess();
     }
     updatePrintControls();
   }
@@ -689,7 +695,6 @@
       renderLicense();
       showLicenseMsg('许可证导入成功' + (data.customer ? '：' + data.customer : ''), true);
       $('licenseInput').value = '';
-      await fetchPrintSettings(false);
     } catch (e) {
       showLicenseMsg('导入失败：' + e.message, false);
     } finally {
@@ -761,6 +766,10 @@
   function renderPrintPreview() {
     const box = $('printPreview');
     box.innerHTML = '';
+    if (licenseStatus && !licenseStatus.valid) {
+      box.appendChild(makeEl('div', 'pv-empty', '软件未授权，无法读取当前主板信息与打印内容...'));
+      return;
+    }
     const dev = currentPrintDevice();
     if (!dev) {
       box.appendChild(makeEl('div', 'pv-empty', '等待通过本地服务读取当前主板信息，读取成功后自动填入打印内容...'));
@@ -790,7 +799,13 @@
     const dev = currentPrintDevice();
     const dot = $('printDot');
     const text = $('printReadyText');
-    if (!printOpts) {
+    if (licenseStatus && !licensed) {
+      dot.className = 'dot err';
+      text.textContent = '软件未授权：' + (licenseStatus.error || '请先导入许可证') + '（设备信息与打印功能已锁定）';
+    } else if (!licenseStatus) {
+      dot.className = 'dot';
+      text.textContent = '正在检查授权...';
+    } else if (!printOpts) {
       dot.className = 'dot';
       text.textContent = '正在读取打印配置...';
     } else if (ready && licensed) {
@@ -802,7 +817,7 @@
       text.textContent = '打印就绪 · ' + printer + ' · 模板：' + tmplLabel;
     } else if (ready && !licensed) {
       dot.className = 'dot err';
-      text.textContent = licenseStatus ? ('打印未授权：' + (licenseStatus.error || '请先导入许可证')) : '正在检查授权...';
+      text.textContent = '打印未授权：' + (licenseStatus.error || '请先导入许可证');
     } else {
       dot.className = 'dot err';
       text.textContent = '打印未就绪：' + (printOpts.error || '请在下方完成打印设置');
@@ -1069,10 +1084,12 @@
   }
 
   async function fetchPrintSettings(showMsg) {
+    if (!licenseStatus || !licenseStatus.valid) return false;
     try {
       const res = await fetch(apiUrl('/print/settings'), { method: 'GET', cache: 'no-store' });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      if (!licenseStatus || !licenseStatus.valid) return false;
       printOpts = data;
       fillPrintSettingsForm(data);
       updatePrintControls();
@@ -1377,6 +1394,7 @@
 
   // auto=true 时由热插拔监听自动调用；auto=false 时是手动点击“从本地服务获取”
   async function fetchDeviceInfo(auto, targetKey) {
+    if (!licenseStatus || !licenseStatus.valid) return false;
     const errBox = $('errorMsg');
     if (!auto) {
       errBox.style.display = 'none';
@@ -1392,6 +1410,7 @@
         const e = new Error(msg); e.status = res.status; throw e;
       }
       const data = await res.json();
+      if (!licenseStatus || !licenseStatus.valid) return false;
       const prevKey = printDeviceKey(currentPrintDevice());
       currentDeviceInfo = {
         serialNumber: data.serialNumber || '',
@@ -1526,11 +1545,13 @@
   }
 
   async function refreshHistory() {
+    if (!licenseStatus || !licenseStatus.valid) return false;
     const list = $('historyList');
     try {
       const res = await fetch(apiUrl('/history'), { method: 'GET', cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
+      if (!licenseStatus || !licenseStatus.valid) return false;
       const devices = Array.isArray(data) ? data : (Array.isArray(data.devices) ? data.devices : []);
       renderHistory(devices);
       lastHistoryCount = devices.length;
@@ -1568,7 +1589,13 @@
 
   async function requestStatus() {
     const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const err = new Error((data && data.error) || ('HTTP ' + res.status));
+      err.status = res.status;
+      err.code = data && data.code;
+      throw err;
+    }
     return res.json();
   }
 
@@ -1577,7 +1604,19 @@
     if (statusBusy) return;
     statusBusy = true;
     try {
+      if (!licenseStatus) {
+        const ok = await fetchLicense(false);
+        if (!ok) {
+          if (!offline) {
+            offline = true;
+            setConn('err', '本地服务未连接（127.0.0.1:8787）');
+          }
+          return;
+        }
+      }
+      if (!licenseStatus || !licenseStatus.valid) return;
       const st = await requestStatus();
+      if (!licenseStatus || !licenseStatus.valid) return;
       if (offline) {
         // 服务恢复后强制重新获取数据
         offline = false;
@@ -1653,6 +1692,10 @@
         setConn('', waitingText(active, lastAutoError));
       }
     } catch (e) {
+      if (e && e.code === 'LICENSE_INVALID') {
+        await fetchLicense(false);
+        return;
+      }
       if (!offline) {
         offline = true;
         currentDeviceKey = '';
@@ -1666,15 +1709,93 @@
     }
   }
 
-  // 页面加载时开始监听；之后每 1.5 秒检查一次主板状态
+  // ---------- 授权访问控制：未授权时不发起任何设备/配置读取 ----------
+  async function activateLicenseAccess() {
+    if (licenseAccessState === 'active') return;
+    licenseAccessState = 'active';
+    $('fetchBtn').disabled = false;
+    $('refreshHistoryBtn').disabled = false;
+    $('clearHistoryBtn').disabled = false;
+    $('savePrintSettingsBtn').disabled = false;
+    $('reloadPrintSettingsBtn').disabled = false;
+    $('cfgTemplateFile').disabled = false;
+    $('printTemplateSelect').disabled = false;
+    setPrintSettingsMsg('', true);
+    setPrintResult('', true);
+    offline = false;
+    everSeenDevice = false;
+    currentDeviceKey = '';
+    pendingKey = '';
+    lastAttemptAt = 0;
+    lastAutoError = '';
+    lastActiveScanner = null;
+    lastHistoryCount = -1;
+    refreshHistory();
+    await fetchPrintSettings(false);
+    checkStatus();
+  }
+
+  function deactivateLicenseAccess() {
+    if (licenseAccessState === 'locked') return;
+    licenseAccessState = 'locked';
+    currentDeviceInfo = null;
+    printOpts = null;
+    lastHistoryCount = -1;
+    currentDeviceKey = '';
+    pendingKey = '';
+    lastAttemptAt = 0;
+    lastAutoError = '';
+    lastActiveScanner = null;
+    everSeenDevice = false;
+    offline = false;
+
+    serialInput.value = '';
+    hexInput.value = '';
+    update();
+    renderChangeBanner(null);
+    dismissedChangeId = '';
+
+    $('fetchBtn').disabled = true;
+    $('refreshHistoryBtn').disabled = true;
+    $('clearHistoryBtn').disabled = true;
+    $('historyCount').textContent = '0';
+    const historyList = $('historyList');
+    historyList.innerHTML = '';
+    historyList.appendChild(makeEl('div', 'history-empty', '软件未授权，无法查看历史设备'));
+
+    $('printTemplateSelect').innerHTML = '';
+    $('printTemplateSelect').disabled = true;
+    $('templateCount').textContent = '0';
+    const tplList = $('templateList');
+    tplList.innerHTML = '';
+    tplList.appendChild(makeEl('div', 'tpl-empty', '软件未授权，无法读取打印配置'));
+    for (const id of ['cfgBartenderPath', 'cfgTemplatePath', 'cfgSerialField', 'cfgPairingField', 'cfgBdAddrField', 'cfgBdAddrPrefix']) {
+      const el = $(id);
+      if (el) el.value = '';
+    }
+    $('cfgPrinterName').innerHTML = '';
+    for (const id of ['cfgBartenderHint', 'cfgTemplateHint', 'cfgPrinterHint']) {
+      const el = $(id);
+      if (el) {
+        el.className = 'hint warn';
+        el.textContent = '软件未授权，无法读取打印配置';
+      }
+    }
+    $('savePrintSettingsBtn').disabled = true;
+    $('reloadPrintSettingsBtn').disabled = true;
+    $('cfgTemplateFile').disabled = true;
+    setPrintSettingsMsg('软件未授权，打印配置已锁定', false);
+    setPrintResult('', true);
+    setConn('err', '软件未授权 · 设备信息与打印功能已锁定');
+    updatePrintControls();
+  }
+
+  // 页面加载时先检查授权，再决定是否开始读取数据/轮询主板
   window.addEventListener('load', () => {
     update();
     updatePrintControls();
-    setConn('', '正在连接本地服务...');
-    refreshHistory();
+    setConn('', '正在检查授权...');
     fetchLicense(false);
-    fetchPrintSettings(false);
-    checkStatus();
     setInterval(checkStatus, POLL_MS);
     setInterval(() => fetchLicense(false), 60000);
   });

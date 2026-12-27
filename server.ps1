@@ -2326,7 +2326,7 @@ try {
 } catch {
     # If the service is already running, just open the existing page (handy when start.bat is run twice)
     $alreadyRunning = $false
-    foreach ($probeUrl in @("http://127.0.0.1:$PORT/deviceinfo", "http://localhost:$PORT/deviceinfo")) {
+    foreach ($probeUrl in @("http://127.0.0.1:$PORT/license", "http://localhost:$PORT/license")) {
         try {
             $probe = Invoke-WebRequest -UseBasicParsing -Uri $probeUrl -TimeoutSec 2
             if ($probe.StatusCode -eq 200) { $alreadyRunning = $true; break }
@@ -2413,8 +2413,14 @@ try {
                 continue
             }
 
-            # License gate for printing and print configuration routes (device info/UI remain available so the machine code can be read)
-            if ($method -eq "POST" -and @("/print", "/print/settings", "/print/template", "/print/template/select", "/print/template/alias", "/print/template/remove", "/triple/print", "/triple/settings", "/triple/template", "/triple/template/select") -contains $path) {
+            # License gate: without a valid license only static pages and /license remain accessible.
+            # All device info, status/history, print configuration and triple-board routes are locked.
+            $licenseProtectedPaths = @(
+                "/status", "/deviceinfo", "/history", "/history/clear",
+                "/print", "/print/settings", "/print/template", "/print/template/select", "/print/template/alias", "/print/template/remove",
+                "/triple/state", "/triple/capture", "/triple/slot/clear", "/triple/settings", "/triple/template", "/triple/template/select", "/triple/print"
+            )
+            if ($licenseProtectedPaths -contains $path) {
                 $licGate = Get-LicenseStatus
                 if (-not [bool]$licGate['valid']) {
                     $licMsg = Escape-Json ("未授权：" + [string]$licGate['error'])

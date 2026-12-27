@@ -23,7 +23,7 @@ zebra-bridge 做的事：
 5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新；检测到主板变化时会提示，并展示上一个版本的主板信息。
 6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
 7. **自动标签打印**：在网页里管理 BarTender 模板（`.btw`，支持上传、历史模板列表、模板别名和快速切换）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
-8. **离线授权许可**：基于机器码 + RSA 签名许可证的离线验签，无需自建服务器或联网；未授权 / 过期 / 机器码不匹配时锁定打印与打印配置功能，网页内可查看机器码并导入 `license.json`。
+8. **离线授权许可**：基于机器码 + RSA 签名许可证的离线验签，无需自建服务器或联网；未授权 / 过期 / 机器码不匹配时锁定所有设备信息读取、历史记录、打印与打印配置功能（仅保留机器码查看和许可证导入），网页内可查看机器码并导入 `license.json`。
 9. **三联标签批量打印**：新增独立页面 `/triple`（`triple.html`），同一个底座依次换板读取 3 块主板，将 3 个配对码填入同一 `.btw` 模板的 3 个可配置配对码字段，一次打印任务输出一张包含 3 个配对码的标签；保留原有单板页面与单板打印流程，共用许可证与打印配置。
 
 ```
@@ -157,7 +157,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 6. **离线授权许可（机器码绑定）**
    - 页面顶部「🔑 授权许可」区域显示**本机机器码**（格式 `ZB-XXXX-XXXX-XXXX-XXXX`），可一键复制后发给软件提供方。
    - 收到对应的 `license.json` 后，展开「查看授权信息 / 导入许可证」，粘贴文件内容或点击「📁 选择 license.json」选择文件，再点击「导入许可证」。验证通过后会保存为项目目录下的 `license.json`（已加入 `.gitignore`），页面显示授权客户和到期日。
-   - 许可证离线验证：校验 RSA 签名、产品名、机器码和有效期，不联网。**未授权、已过期或机器码不匹配时，`/print`、保存打印设置、上传/切换/编辑模板都会被服务端拒绝（`403 LICENSE_INVALID`）**；设备信息读取和手动条码工具仍可使用。
+   - 许可证离线验证：校验 RSA 签名、产品名、机器码和有效期，不联网。**未授权、已过期或机器码不匹配时，所有设备信息读取/状态/历史、打印、打印设置、模板管理以及三联相关接口都会被服务端拒绝（`403 LICENSE_INVALID`）**；页面仅保留本机机器码显示和许可证导入，未授权时不会自动读取或显示任何主板/历史/打印配置信息（本地手动词条码转换工具仍可使用）。
    - 换电脑、重装系统（`MachineGuid` 变化）或更换系统盘/主板后机器码可能变化，需要重新签发许可证。许可证绑定本机，复制整个软件目录到另一台电脑不会生效。
 7. **标签打印（BarTender）**
    - 需先导入有效许可证，否则无法保存打印设置和打印。展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
@@ -176,7 +176,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 8. **三联标签批量打印（3 块主板 / 一张标签）**
    - 打开 <http://127.0.0.1:8787/triple>（单板页面标题右侧也有入口），也支持直接打开 `triple.html`。
    - **操作流程**：插入第 1 块主板 → 点击 **「📥 读取当前主板（填入下一空槽）」**（或槽位内的「读取到此槽」）→ 换成第 2、3 块主板依次读取。服务端按槽位 1 → 2 → 3 保存 3 块主板的快照（序列号、蓝牙 MAC、`^3B...` 配对码）；同一块主板不能重复填入不同槽位，配对码 / MAC 不合法会被拒绝。
-   - 展开 **「🧩 三联打印设置」**，配置：BarTender 程序路径（与单板模式共用）、三联 `.btw` 模板（可填路径或上传，同样进入共享历史模板列表）、打印机（与单板模式共用）以及 3 个配对码字段名（默认 `PairingCode1` / `PairingCode2` / `PairingCode3`，必须 3 个、非空且互不重复）。未授权时无法保存设置、上传模板或打印。
+   - 展开 **「🧩 三联打印设置」**，配置：BarTender 程序路径（与单板模式共用）、三联 `.btw` 模板（可填路径或上传，同样进入共享历史模板列表）、打印机（与单板模式共用）以及 3 个配对码字段名（默认 `PairingCode1` / `PairingCode2` / `PairingCode3`，必须 3 个、非空且互不重复）。未授权时无法读取主板、查看槽位/配置、保存设置、上传模板或打印。
    - 3 个槽位全部读取且设置就绪后，页面预览 3 个槽位将写入的字段名和配对码值；点击 **「🖨️ 确认并打印三联标签」** 后，服务端用**同一次 BTXML 打印任务**向三联模板传入 3 个 `<NamedSubString>`（仅这 3 个配对码字段），一次输出一张标签。打印前会校验槽位快照未被改动（`409 SLOT_CHANGED`），同一组 3 块主板在本次服务会话内重复打印会提示并要求确认（`409 ALREADY_PRINTED`，`"reprint": true` 允许重打）。
    - **三联模板要求（重要）**：在一个 `.btw` 模板中放置 3 个配对码对象（条码/文本均可），分别设置共享名/命名数据源 `PairingCode1`、`PairingCode2`、`PairingCode3`（或与页面设置中一致的名称），并停用模板的数据录入表单；`<EnablePrompting>false</EnablePrompting>` 已写入 BTXML，但建议与单板模板一样实际打印并用扫码器核对每个条码均为完整 `^3B...` 字符串。若模板中需要同时显示序列号 / MAC，可自行增加对应共享名，但当前三联打印接口只传 3 个配对码值。
    - 清空槽位只清空三联模式下服务端内存中的 3 个槽位，不影响单板模式当前主板和历史；三联状态与槽位在服务重启后清空。
@@ -206,6 +206,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 ### 方式二：HTTP API
 
 服务监听在本机回环地址，主要接口为 `GET`（清除历史使用 `DELETE` / `POST`，打印设置与打印使用 `POST`），返回 `application/json; charset=utf-8`。`GET` 接口带有宽松的 CORS 头（`Access-Control-Allow-Origin: *`），方便本机脚本/页面读取；**写操作（`POST` / `DELETE`）会校验 `Origin`**，只允许 `http://127.0.0.1:8787`、`http://localhost:8787` 或同 `Host` 来源，避免任意本地网页偷偷触发打印或清空历史（无 `Origin` 头的 curl / 脚本调用不受限制）。
+
+> **授权要求**：除静态页面和 `GET/POST /license` 外，下面所有接口（设备信息、状态、历史、打印设置、模板管理、三联模式）在许可证无效时均返回 `403 LICENSE_INVALID`，不会读取或返回任何设备信息。
 
 #### `GET /deviceinfo` — 读取当前设备信息
 
@@ -519,7 +521,7 @@ console.log(info.serialNumber, info.pairingCode);
 { "ok": false, "code": "LICENSE_INVALID", "error": "未授权：许可证已过期（到期日：2026-01-01）" }
 ```
 
-受影响接口：`POST /print`、`POST /print/settings`、`POST /print/template`、`POST /print/template/select`、`POST /print/template/alias`、`POST /print/template/remove`，以及三联模式的 `POST /triple/print`、`POST /triple/settings`、`POST /triple/template`、`POST /triple/template/select`。`GET /license`、`POST /license`、`GET /print/settings`、`GET/POST /deviceinfo`、`GET /triple/state`、`POST /triple/capture`、`POST /triple/slot/clear` 等读取/设备采集接口不受影响，方便未授权用户查看机器码、读取主板和导入许可证。
+受影响接口：`GET /status`、`GET /deviceinfo`、`GET/DELETE/POST /history`、`POST /history/clear`、`GET/POST /print/settings`、`POST /print`、所有 `POST /print/template*`，以及三联模式的 `GET /triple/state`、`POST /triple/capture`、`POST /triple/slot/clear`、`POST /triple/settings`、`POST /triple/template`、`POST /triple/template/select`、`POST /triple/print`。未授权时仅保留 `GET /license`、`POST /license` 和静态页面（`/`、`/index.html`、`/triple`、`/triple.html`），用于查看本机机器码和导入许可证；前端在未授权时不会发起设备/历史/配置读取请求，授权失效时也会清空已显示的数据。
 
 #### 其他
 
@@ -553,7 +555,7 @@ console.log(info.serialNumber, info.pairingCode);
   ```
 
   使用 RSA-2048 + SHA-256（PKCS#1 v1.5）签名，`signature` 为 Base64。
-- **验签与拦截**：`server.ps1` 内置**公钥**（`$LICENSE_PUBLIC_KEY_XML`），运行时不联网；验证签名、产品名、机器码和有效期（`expiresAt` 为日期时按 UTC 当日 23:59:59 截止）。验签失败/缺失/过期/机器码不匹配时，所有 `POST /print*`（打印、保存打印设置、上传/切换模板、模板别名/移除）返回 `403`，错误码 `LICENSE_INVALID`；`GET /license` 可随时查看状态和本机机器码。
+- **验签与拦截**：`server.ps1` 内置**公钥**（`$LICENSE_PUBLIC_KEY_XML`），运行时不联网；验证签名、产品名、机器码和有效期（`expiresAt` 为日期时按 UTC 当日 23:59:59 截止）。验签失败/缺失/过期/机器码不匹配时，除静态页面和 `/license` 外的所有设备信息、历史、状态、打印配置、模板管理及三联接口都会返回 `403`，错误码 `LICENSE_INVALID`；`GET /license` 可随时查看状态和本机机器码。
 
 ### 生成密钥（只需一次，供应方离线保存）
 
@@ -651,7 +653,7 @@ Mac 上不需要安装 PowerShell，直接用仓库里的 shell 脚本（依赖�
 ## 常见问题（FAQ）
 
 **Q：页面一直显示「本地服务未连接（127.0.0.1:8787）」？**
-确认 `start.bat` 窗口没有关闭、没有被防火墙/安全软件拦截；浏览器直接访问 <http://127.0.0.1:8787/status> 看是否有 JSON 返回。端口被占用时，可在 `server.ps1` 中改 `$PORT`。
+确认 `start.bat` 窗口没有关闭、没有被防火墙/安全软件拦截；浏览器直接访问 <http://127.0.0.1:8787/license> 看是否有 JSON 返回（未授权时也会返回机器码和授权状态；`/status` 等设备接口未授权时返回 `403` 属正常）。端口被占用时，可在 `server.ps1` 中改 `$PORT`。
 
 **Q：服务启动了，但提示 `CoreScanner COM object not available` 或 `Open failed with status ...`？**
 说明 CoreScanner 驱动 / 服务未安装或未运行。重新安装官方驱动并重启电脑，然后执行 `sc query CoreScanner` 确认服务为 `RUNNING`。
@@ -692,8 +694,8 @@ Mac 上不需要安装 PowerShell，直接用仓库里的 shell 脚本（依赖�
 **Q：打印设置保存在哪里？**
 保存在项目目录的 `print-config.json`（已加入 `.gitignore`）。删除该文件或通过接口重新保存即可恢复默认配置；历史打印次数仅在本次服务内存中，重启后清空。
 
-**Q：页面提示「软件未授权，打印功能已锁定」怎么办？**
-页面顶部会显示本机机器码（`ZB-XXXX-XXXX-XXXX-XXXX`），复制后发给软件提供方，获取对应机器码的 `license.json`，然后展开「查看授权信息 / 导入许可证」粘贴内容或选择文件导入。导入成功后立即解锁打印。许可证离线验证，不联网。
+**Q：页面提示「软件未授权，设备信息与打印功能已锁定」怎么办？**
+页面顶部会显示本机机器码（`ZB-XXXX-XXXX-XXXX-XXXX`），复制后发给软件提供方，获取对应机器码的 `license.json`，然后展开「查看授权信息 / 导入许可证」粘贴内容或选择文件导入。导入成功后立即解锁设备信息读取、历史/配置查看和打印功能。许可证离线验证，不联网。
 
 **Q：换了电脑 / 重装系统后提示机器码不匹配或签名无效？**
 机器码由 Windows `MachineGuid`、主板/系统 UUID、系统盘卷序列号等派生；换电脑、重装系统或更换硬件后机器码会变化，需要重新把新机器码发给提供方签发新许可证。把旧的 `license.json` 复制到另一台电脑不会生效。
