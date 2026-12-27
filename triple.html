@@ -164,6 +164,7 @@
   <div class="section-title">📥 主板识别（依次读取 3 块主板） <span class="badge" id="slotProgress">0 / 3</span></div>
   <div class="row" style="margin-top:0;">
     <button class="primary" id="captureNextBtn" type="button">📥 读取当前主板（填入下一空槽）</button>
+    <button class="small" id="fetchDeviceBtn" type="button">🔌 从本地服务获取</button>
     <button class="danger" id="clearAllSlotsBtn" type="button">🧹 清空全部槽位</button>
     <span class="print-result" id="captureMsg"></span>
   </div>
@@ -238,6 +239,7 @@
 
   <div class="note">
     <b>工作流程</b>：插入第 1 块主板 → 点击「读取当前主板」（自动填入槽位 1）→ 换成第 2 块主板 → 再点击读取（填入槽位 2）→ 换第 3 块主板读取（填入槽位 3）→ 确认预览后点击「确认并打印三联标签」。<br>
+    插入或更换主板后，页面会自动请求本地服务并切换到 SNAPI 模式（约 5~10 秒）；如状态未及时更新，可点击「🔌 从本地服务获取」手动刷新当前主板连接、数据与三联槽位。<br>
     服务端会保存当前 3 个槽位快照，打印时校验槽位未被改动；同一组 3 块主板在本次服务运行期间已打印过时会提示并要求确认重新打印。清空槽位只清空服务端当前三联槽位，不影响单板模式历史。<br>
     底层仍使用 <code>GET /deviceinfo</code> 读取当前主板；三联相关接口为 <code>GET /triple/state</code>、<code>POST /triple/capture</code>、<code>POST /triple/slot/clear</code>、<code>POST /triple/settings</code>、<code>POST /triple/template</code>、<code>POST /triple/template/select</code>、<code>POST /triple/print</code>。
   </div>
@@ -432,6 +434,7 @@
   let tripleState = null;
   let tripleFormDirty = false;
   let captureBusy = false;
+  let refreshBusy = false;
   let printBusy = false;
   let settingsBusy = false;
 
@@ -506,14 +509,15 @@
       card.appendChild(data);
 
       const actions = makeEl('div', 'slot-actions');
+      const busy = captureBusy || refreshBusy;
       const readBtn = makeEl('button', 'small primary', captureBusy ? '⏳ 读取中...' : '📥 读取到此槽');
       readBtn.type = 'button';
-      readBtn.disabled = captureBusy;
+      readBtn.disabled = busy;
       readBtn.addEventListener('click', () => captureSlot(i + 1));
       actions.appendChild(readBtn);
       const clearBtn = makeEl('button', 'small danger', '清空');
       clearBtn.type = 'button';
-      clearBtn.disabled = captureBusy || !filled;
+      clearBtn.disabled = busy || !filled;
       clearBtn.addEventListener('click', () => clearSlot(i + 1));
       actions.appendChild(clearBtn);
       card.appendChild(actions);
@@ -552,12 +556,17 @@
     const complete = !!(tripleState && tripleState.complete);
     const ready = !!(tripleState && tripleState.ready);
     const filled = (tripleState && tripleState.filledCount) || 0;
+    const deviceBusy = captureBusy || refreshBusy;
 
     const capBtn = $('captureNextBtn');
-    capBtn.disabled = !licensed || captureBusy || !tripleState || complete;
+    capBtn.disabled = !licensed || deviceBusy || !tripleState || complete;
     capBtn.textContent = captureBusy ? '⏳ 正在读取当前主板...' : '📥 读取当前主板（填入下一空槽）';
     capBtn.title = !licensed ? '请先导入有效许可证' : (complete ? '3 个槽位已满，请先清空或使用槽位内的「读取到此槽」覆盖' : '');
-    $('clearAllSlotsBtn').disabled = !licensed || captureBusy || !tripleState || filled === 0;
+    const fetchDevBtn = $('fetchDeviceBtn');
+    fetchDevBtn.disabled = !licensed || deviceBusy;
+    fetchDevBtn.textContent = refreshBusy ? '⏳ 正在从本地服务获取...' : '🔌 从本地服务获取';
+    fetchDevBtn.title = !licensed ? '请先导入有效许可证' : '刷新本地服务连接与当前主板数据（会自动切换到 SNAPI 模式），不会自动写入槽位';
+    $('clearAllSlotsBtn').disabled = !licensed || deviceBusy || !tripleState || filled === 0;
 
     const dot = $('printDot');
     const text = $('printReadyText');
@@ -730,7 +739,7 @@
   }
 
   async function captureSlot(slot) {
-    if (captureBusy) return;
+    if (captureBusy || refreshBusy) return;
     if (!isLicensed()) { setCaptureMsg('软件未授权，无法读取主板信息，请先导入有效许可证', false); return; }
     const current = (tripleState && tripleState.slots) ? tripleState.slots[slot - 1] : null;
     let targetSlot = slot;
@@ -759,6 +768,7 @@
         throw new Error((data && data.error) || ('HTTP ' + res.status));
       }
       setCaptureMsg('已读取到槽位 ' + data.slot + '：' + (data.serialNumber || '') + ' / ' + (data.pairingCode || ''), true);
+      await adoptActiveScannerKey();
       await fetchTriple(false, false);
     } catch (e) {
       setCaptureMsg('读取主板失败：' + e.message, false);
@@ -770,7 +780,7 @@
   }
 
   async function clearSlot(slot) {
-    if (captureBusy) return;
+    if (captureBusy || refreshBusy) return;
     if (!isLicensed()) { setCaptureMsg('软件未授权，无法清空槽位，请先导入有效许可证', false); return; }
     if (!slot) {
       if (!window.confirm('确定要清空全部 3 个主板槽位吗？')) return;
@@ -796,6 +806,7 @@
   }
 
   $('captureNextBtn').addEventListener('click', () => captureSlot(0));
+  $('fetchDeviceBtn').addEventListener('click', () => fetchLocalDevice());
   $('clearAllSlotsBtn').addEventListener('click', () => clearSlot(0));
 
   // 表单 dirty 标记
@@ -1003,19 +1014,103 @@
 
   // ---------- 连接/底座状态轮询 ----------
   const POLL_MS = 1500;
+  const RETRY_MS = 2000;
   let statusBusy = false;
   let offline = false;
+  let currentDeviceKey = '';
+  let pendingKey = '';
+  let lastAttemptAt = 0;
+  let lastAutoError = '';
+  let lastActiveScanner = null;
+  let everSeenDevice = false;
+  function scannerKey(s) {
+    if (!s) return '';
+    return [s.id || '', s.serial || '', s.model || ''].join('|');
+  }
   function scannerLabel(s) {
     if (!s) return '';
     return [s.model, s.serial].filter(Boolean).join(' / ') || ('ID ' + (s.id || '?'));
   }
   function isHidKbScanner(s) { return !!(s && /HIDKB/i.test(s.type || '')); }
+  function waitingText(scanner, why) {
+    const extra = why ? '（' + why + '）' : '';
+    if (isHidKbScanner(scanner)) {
+      return '检测到底座处于 HID 键盘模式，等待切换到 SNAPI 后自动刷新...' + extra;
+    }
+    return '已检测到主板 ' + scannerLabel(scanner) + '，等待激活后自动刷新...' + extra;
+  }
+
+  async function requestDeviceInfo() {
+    const res = await fetch(apiUrl('/deviceinfo'), { method: 'GET', cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      const err = new Error((data && data.error) || ('HTTP ' + res.status));
+      err.status = res.status;
+      err.code = data && data.code;
+      throw err;
+    }
+    return data;
+  }
+
+  // 读取成功后重新获取一次 /status，把当前活动底座（可能已从 HID 切换为 SNAPI）记为已加载
+  async function adoptActiveScannerKey() {
+    try {
+      const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
+      if (!res.ok) return;
+      const st = await res.json();
+      const active = st.active || null;
+      lastActiveScanner = active;
+      if (!active) return;
+      currentDeviceKey = scannerKey(active);
+      pendingKey = '';
+      lastAttemptAt = 0;
+      lastAutoError = '';
+    } catch (_) {}
+  }
+
+  // 手动刷新：读取当前主板（必要时自动切换 SNAPI）并刷新三联状态，不自动写入槽位
+  async function fetchLocalDevice() {
+    if (refreshBusy || captureBusy) return;
+    if (!isLicensed()) { setCaptureMsg('软件未授权，无法读取主板信息，请先导入有效许可证', false); return; }
+    refreshBusy = true;
+    setCaptureMsg('正在从本地服务获取当前主板信息，HID 模式会自动切换到 SNAPI（约 5~10 秒）...', true);
+    renderSlots();
+    updateControls();
+    try {
+      const data = await requestDeviceInfo();
+      if (!isLicensed()) return;
+      await adoptActiveScannerKey();
+      await fetchTriple(false, false);
+      if (!isLicensed()) return;
+      setConn('on', '本地服务已连接 · 已从本地服务刷新（' + (data.serialNumber || '') + '）');
+      setCaptureMsg('已从本地服务获取：' + (data.serialNumber || '') + ' / ' + (data.pairingCode || '') + '（不会自动写入槽位，请点击「读取当前主板」或槽位内「读取到此槽」）', true);
+    } catch (e) {
+      if (e && e.code === 'LICENSE_INVALID') {
+        await fetchLicense(false);
+        return;
+      }
+      setCaptureMsg('从本地服务获取失败：' + e.message, false);
+      if (!offline) setConn('err', '本地服务未连接或读取主板失败（' + e.message + '）');
+    } finally {
+      refreshBusy = false;
+      renderSlots();
+      updateControls();
+    }
+  }
+
   // ---------- 授权访问控制：未授权时不发起任何设备/槽位/配置读取 ----------
   async function activateLicenseAccess() {
     if (licenseAccessState === 'active') return;
     licenseAccessState = 'active';
     tripleFormDirty = false;
     offline = false;
+    refreshBusy = false;
+    currentDeviceKey = '';
+    pendingKey = '';
+    lastAttemptAt = 0;
+    lastAutoError = '';
+    lastActiveScanner = null;
+    everSeenDevice = false;
     setCaptureMsg('', true);
     setSettingsMsg('', true);
     setPrintResult('', true);
@@ -1029,9 +1124,16 @@
     tripleState = null;
     tripleFormDirty = false;
     captureBusy = false;
+    refreshBusy = false;
     printBusy = false;
     settingsBusy = false;
     offline = false;
+    currentDeviceKey = '';
+    pendingKey = '';
+    lastAttemptAt = 0;
+    lastAutoError = '';
+    lastActiveScanner = null;
+    everSeenDevice = false;
 
     for (const id of ['cfgBartenderPath', 'cfgTripleTemplatePath', 'cfgField1', 'cfgField2', 'cfgField3']) {
       const el = $(id);
@@ -1080,21 +1182,71 @@
       }
       const st = await res.json();
       if (!isLicensed()) return;
-      if (offline) offline = false;
+      if (offline) {
+        offline = false;
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+      }
       const active = st.active || null;
+      lastActiveScanner = active;
       if (st.ok === false && !active) {
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+        lastAutoError = '';
         setConn('err', '主板检测异常：' + (st.error || '未知错误'));
         return;
       }
       if (!active) {
-        setConn('', '本地服务已连接 · 未检测到主板，插入主板并换好板后点击「读取当前主板」');
+        const hadDevice = everSeenDevice;
+        currentDeviceKey = '';
+        pendingKey = '';
+        lastAttemptAt = 0;
+        lastAutoError = '';
+        everSeenDevice = false;
+        setConn('', hadDevice ? '主板已断开，等待插入新主板后自动刷新...' : '本地服务已连接 · 未检测到主板，插入主板并换好板后点击「读取当前主板」');
         return;
       }
+      everSeenDevice = true;
+      const key = scannerKey(active);
       const label = scannerLabel(active);
-      if (isHidKbScanner(active)) {
-        setConn('', '本地服务已连接 · 检测到底座 ' + label + '（HID 键盘模式，读取时会自动切换到 SNAPI，约 5~10 秒）');
-      } else {
+      if (key === currentDeviceKey) {
         setConn('on', '本地服务已连接 · 主板在线（' + label + '）');
+        return;
+      }
+      if (captureBusy || refreshBusy) {
+        setConn('', '正在读取当前主板，请稍候...');
+        return;
+      }
+      const shouldAttempt = (key !== pendingKey) || (Date.now() - lastAttemptAt >= RETRY_MS);
+      if (!shouldAttempt) {
+        setConn('', waitingText(active));
+        return;
+      }
+      pendingKey = key;
+      lastAttemptAt = Date.now();
+      lastAutoError = '';
+      if (isHidKbScanner(active)) {
+        setConn('', '检测到底座处于 HID 键盘模式，正在自动切换到 SNAPI 并刷新数据（约 5~10 秒）...');
+      } else {
+        setConn('', '已检测到主板 ' + label + '，正在自动刷新当前主板数据...');
+      }
+      try {
+        await requestDeviceInfo();
+        if (!isLicensed()) return;
+        await adoptActiveScannerKey();
+        pendingKey = '';
+        lastAttemptAt = 0;
+        lastAutoError = '';
+        setConn('on', '本地服务已连接 · 已自动刷新（' + label + '）');
+      } catch (e) {
+        if (e && e.code === 'LICENSE_INVALID') {
+          await fetchLicense(false);
+          return;
+        }
+        lastAutoError = e.message;
+        setConn('', waitingText(active, e.message));
       }
     } catch (e) {
       if (e && e.code === 'LICENSE_INVALID') {
