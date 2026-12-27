@@ -458,7 +458,7 @@ console.log(info.serialNumber, info.pairingCode);
 `macHex` 由 RSM 541 的原始值清洗后按字节格式化（`0x94 0xFB ...`）；`pairingCode` 为 `^3B` 加上 12 位大写 MAC 十六进制串。网页端的配对条码编码规则为 Code 128：`START B` + `FNC3` + 字符 `B` + MAC 的 ASCII 字符 + 校验位 + `STOP`。
 
 **Q：能用 PowerShell 7 吗？**
-可以。脚本兼容 Windows PowerShell 5.1 与 PowerShell 7（Windows 版），COM 互操作需要 Windows 环境。
+可以。脚本兼容 Windows PowerShell 5.1 与 PowerShell 7（Windows 版），COM 互操作需要 Windows 环境。注意 `server.ps1` 含中文提示，文件必须保存为 **UTF-8 with BOM**；否则 Windows PowerShell 5.1 会按系统 ANSI 代码页（中文系统为 GBK）解析，出现乱码甚至语法错误。如果编辑后报 `意外的标记` / 中文乱码，请把文件重新另存为 UTF-8 BOM。
 
 **Q：可以部署到服务器给其他电脑访问吗？**
 当前只监听 `127.0.0.1` / `localhost`，仅本机可用。如确需局域网访问，请自行修改 `server.ps1` 中的监听前缀，并注意该接口没有鉴权，仅在可信内网使用。

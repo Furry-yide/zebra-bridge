@@ -1,4 +1,4 @@
-# Zebra RSM 534 (Serial Number) / 541 (BT MAC) -> HTTP bridge service
+﻿# Zebra RSM 534 (Serial Number) / 541 (BT MAC) -> HTTP bridge service
 # Uses the installed CoreScanner COM API (CoreScanner.CoreScanner)
 # Compatible with Windows PowerShell 5.1 (also works on PowerShell 7 on Windows)
 #
