@@ -74,6 +74,9 @@
   /* 标签打印 */
   .print-panel { background:#f8fafc; border:1.5px solid #e9eef3; border-radius:18px; padding:16px 18px; }
   .print-status { display:flex; align-items:center; gap:8px; font-size:.84rem; color:#475569; margin-bottom:12px; flex-wrap:wrap; }
+  .print-template-bar { display:flex; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  .print-template-bar .ptb-label { font-size:.78rem; font-weight:700; color:#334155; white-space:nowrap; }
+  .print-template-bar select { flex:1 1 260px; width:auto; padding:8px 10px; font-size:.82rem; }
   .print-preview { background:#fff; border:1px solid #dde5ef; border-radius:12px; padding:12px 14px; margin-bottom:4px; font-size:.84rem; line-height:1.7; }
   .print-preview .pv-row { display:flex; gap:8px; flex-wrap:wrap; }
   .print-preview .pv-k { color:#64748b; min-width:190px; font-weight:600; }
@@ -99,6 +102,23 @@
   .file-btn { display:inline-flex; align-items:center; justify-content:center; border:1.5px solid #cdd9e9; background:#fff; padding:0 14px; border-radius:12px; font-weight:600; font-size:.8rem; color:#1f3a5f; cursor:pointer; white-space:nowrap; margin:0; text-transform:none; letter-spacing:0; }
   .file-btn:hover { background:#f0f4fe; border-color:#8bb4f0; }
   .file-btn input { display:none; }
+  /* 历史模板库 */
+  .tpl-section { margin-top:10px; border:1.5px solid #e2e8f0; border-radius:14px; background:#fff; padding:12px; }
+  .tpl-section-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
+  .tpl-section-title { font-size:.78rem; font-weight:700; color:#334155; }
+  .tpl-list { display:flex; flex-direction:column; gap:8px; }
+  .tpl-item { border:1.5px solid #e9eef3; border-radius:12px; padding:10px 12px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; background:#f8fafc; }
+  .tpl-item.active { border-color:#86b3f5; background:#eff6ff; }
+  .tpl-main { flex:1 1 280px; min-width:0; }
+  .tpl-line1 { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:3px; }
+  .tpl-alias { font-weight:700; color:#0f172a; font-size:.9rem; word-break:break-all; }
+  .tpl-file { font-family:'JetBrains Mono','Fira Code',monospace; font-size:.76rem; color:#334155; word-break:break-all; }
+  .tpl-path { font-family:'JetBrains Mono','Fira Code',monospace; font-size:.72rem; color:#7b8a9e; word-break:break-all; margin-top:2px; }
+  .tpl-actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .tpl-alias-editor { flex:1 1 100%; display:flex; gap:6px; align-items:center; }
+  .tpl-alias-editor input[type=text] { flex:1; min-width:0; padding:7px 10px; font-size:.82rem; }
+  .tpl-empty { color:#94a3b8; font-size:.8rem; padding:10px; text-align:center; border:1.5px dashed #dbe3ee; border-radius:12px; }
+  .badge.warn { background:#fef3c7; color:#92400e; }
   .print-server-note { font-size:.74rem; color:#9a3412; margin-top:10px; line-height:1.5; }
 
   .err { color:#b91c1c; background:#fee2e2; padding:8px 14px; border-radius:30px; font-size:.85rem; font-weight:500; display:inline-block; margin-top:8px; }
@@ -184,6 +204,10 @@
       <span class="dot" id="printDot"></span>
       <span id="printReadyText">正在读取打印配置...</span>
     </div>
+    <div class="print-template-bar">
+      <span class="ptb-label">🏷️ 打印模板</span>
+      <select id="printTemplateSelect" title="快速切换打印模板"></select>
+    </div>
     <div class="print-preview" id="printPreview">
       <div class="pv-empty">等待通过本地服务读取当前主板信息...</div>
     </div>
@@ -200,12 +224,19 @@
           <div class="hint" id="cfgBartenderHint"></div>
         </div>
         <div class="full">
-          <label for="cfgTemplatePath">标签模板文件（.btw）</label>
+          <label for="cfgTemplatePath">标签模板（.btw）· 可手动填写路径，或从下方历史模板快速选择</label>
           <div class="inline-row">
             <input type="text" id="cfgTemplatePath" placeholder="绝对路径，或相对项目目录的路径，例如 labels\pairing.btw">
             <label class="file-btn" for="cfgTemplateFile">📁 上传 .btw<input type="file" id="cfgTemplateFile" accept=".btw"></label>
           </div>
           <div class="hint" id="cfgTemplateHint"></div>
+          <div class="tpl-section">
+            <div class="tpl-section-head">
+              <span class="tpl-section-title">📚 历史模板（点击「使用此模板」快速切换打印对象）</span>
+              <span class="count-badge" id="templateCount">0</span>
+            </div>
+            <div class="tpl-list" id="templateList"><div class="tpl-empty">暂无历史模板，上传 .btw 后会出现在这里</div></div>
+          </div>
         </div>
         <div class="full">
           <label for="cfgPrinterName">打印机设备</label>
@@ -264,7 +295,7 @@
     <code>{"serialNumber":"...","macBytes":[148,...],"macHex":"0x94 ...","pairingCode":"^3B..."}</code>。<br>
     页面每 1.5 秒轮询 <code>http://127.0.0.1:8787/status</code> 监听主板热插拔，检测到新主板后自动请求 <code>/deviceinfo</code>；主板变化时会提示并显示上一个版本的主板信息。<br>
     历史设备通过 <code>GET /history</code> 获取，点击“清除历史”会调用 <code>DELETE /history</code>；历史只保存在本地服务内存中，重启服务后自动清空。<br>
-    打印配置通过 <code>GET/POST /print/settings</code> 读写，模板上传使用 <code>POST /print/template</code>，确认打印调用 <code>POST /print</code>（服务端生成 BTXML 交给 BarTender 执行）。<br>
+    打印配置通过 <code>GET/POST /print/settings</code> 读写，模板上传使用 <code>POST /print/template</code>，历史模板切换/别名/移除使用 <code>POST /print/template/select|alias|remove</code>，确认打印调用 <code>POST /print</code>（服务端生成 BTXML 交给 BarTender 执行）。<br>
     底座若处于 USB HID 键盘模式，本地服务会自动通过 CoreScanner 将它切换为 SNAPI 模式（与 123Scan 打开时的行为一致），<b>无需打开 123Scan</b>。<br>
     <b>手动模式</b>：直接粘贴 SDK 读到的 RSM 541 字节，序列号可手填或留空。<br>
     <b>提示</b>：配对条码格式以你扫描器型号的官方文档或 123Scan 为准，本工具用于快速验证。
@@ -566,7 +597,8 @@
       const s = printOpts.settings || {};
       const printer = s.printerName ? ('打印机：' + s.printerName) : '打印机：模板默认';
       const tmpl = s.templateResolvedPath || s.templatePath || '';
-      text.textContent = '打印就绪 · ' + printer + ' · 模板：' + tmpl;
+      const tmplLabel = s.templateAlias ? (s.templateAlias + '（' + tmpl + '）') : tmpl;
+      text.textContent = '打印就绪 · ' + printer + ' · 模板：' + tmplLabel;
     } else {
       dot.className = 'dot err';
       text.textContent = '打印未就绪：' + (printOpts.error || '请在下方完成打印设置');
@@ -607,7 +639,7 @@
     const tmplHint = $('cfgTemplateHint');
     if (s.templateExists) {
       tmplHint.className = 'hint ok';
-      tmplHint.textContent = '模板文件存在：' + s.templateResolvedPath;
+      tmplHint.textContent = '当前模板：' + (s.templateAlias ? s.templateAlias + ' · ' : '') + s.templateResolvedPath;
     } else if (s.templatePath) {
       tmplHint.className = 'hint warn';
       tmplHint.textContent = '模板文件不存在：' + (s.templateResolvedPath || s.templatePath);
@@ -646,10 +678,160 @@
       ? ('检测到 ' + printers.length + ' 台打印机/队列，可在下拉框中选择目标打印机')
       : '未枚举到本机打印机，请确认 Windows Print Spooler 服务已启动';
 
+    renderTemplateList();
+    renderQuickTemplateSelect();
+
     if (data.lastPrint) {
       const lp = data.lastPrint;
       $('printResult').className = 'print-result ok';
       $('printResult').textContent = '最近打印：' + (lp.serialNumber || '') + ' · ' + formatTime(lp.printedAt) + '（第 ' + (lp.count || 1) + ' 次）';
+    }
+  }
+
+  function templateLabel(t) {
+    if (!t) return '';
+    return t.alias || t.fileName || t.path || '未命名模板';
+  }
+
+  function renderQuickTemplateSelect() {
+    const sel = $('printTemplateSelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+    const templates = (printOpts && Array.isArray(printOpts.templates)) ? printOpts.templates : [];
+    const s = (printOpts && printOpts.settings) || {};
+    if (!templates.length) {
+      const opt = makeEl('option', '', '暂无历史模板（请在下方 ⚙️ 打印设置中上传 .btw）');
+      opt.value = '';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      return;
+    }
+    sel.disabled = false;
+    let currentId = '';
+    for (const t of templates) {
+      const label0 = templateLabel(t);
+      let label = label0 + (t.fileName && t.fileName !== label0 ? ' · ' + t.fileName : '');
+      if (!t.exists) label += '（文件不存在）';
+      const opt = makeEl('option', '', label);
+      opt.value = t.id;
+      if (!t.exists && !t.isCurrent) opt.disabled = true;
+      sel.appendChild(opt);
+      if (t.isCurrent) currentId = t.id;
+    }
+    if (!currentId) {
+      const ph = makeEl('option', '', '当前模板不可用：' + (s.templateResolvedPath || s.templatePath || '未选择模板'));
+      ph.value = '';
+      ph.disabled = true;
+      sel.insertBefore(ph, sel.firstChild);
+      sel.value = '';
+    } else {
+      sel.value = currentId;
+    }
+  }
+
+  function renderTemplateList() {
+    const list = $('templateList');
+    if (!list) return;
+    list.innerHTML = '';
+    const templates = (printOpts && Array.isArray(printOpts.templates)) ? printOpts.templates : [];
+    $('templateCount').textContent = String(templates.length);
+    if (!templates.length) {
+      list.appendChild(makeEl('div', 'tpl-empty', '暂无历史模板，上传 .btw 后会出现在这里'));
+      return;
+    }
+    for (const t of templates) {
+      const item = makeEl('div', 'tpl-item' + (t.isCurrent ? ' active' : ''));
+      const main = makeEl('div', 'tpl-main');
+      const line1 = makeEl('div', 'tpl-line1');
+      line1.appendChild(makeEl('span', 'tpl-alias', templateLabel(t)));
+      if (t.isCurrent) line1.appendChild(makeEl('span', 'badge', '使用中'));
+      if (!t.exists) line1.appendChild(makeEl('span', 'badge warn', '文件不存在'));
+      main.appendChild(line1);
+      main.appendChild(makeEl('div', 'tpl-file', t.fileName || ''));
+      main.appendChild(makeEl('div', 'tpl-path', t.path || ''));
+      item.appendChild(main);
+
+      const actions = makeEl('div', 'tpl-actions');
+      if (t.isCurrent) {
+        const curBtn = makeEl('button', 'small', '✓ 当前模板');
+        curBtn.disabled = true;
+        actions.appendChild(curBtn);
+      } else {
+        const useBtn = makeEl('button', 'small primary', '使用此模板');
+        useBtn.disabled = !t.exists;
+        if (!t.exists) useBtn.title = '模板文件不存在';
+        useBtn.addEventListener('click', async () => {
+          useBtn.disabled = true;
+          setPrintSettingsMsg('正在切换模板...', true);
+          try {
+            await postTemplateAction('select', { id: t.id }, '已切换打印模板：' + templateLabel(t));
+          } catch (e) {
+            setPrintSettingsMsg('切换模板失败：' + e.message, false);
+            useBtn.disabled = !t.exists;
+          }
+        });
+        actions.appendChild(useBtn);
+      }
+      const aliasBtn = makeEl('button', 'small', '✏️ 别名');
+      actions.appendChild(aliasBtn);
+      if (!t.isCurrent) {
+        const rmBtn = makeEl('button', 'small danger', '移除');
+        rmBtn.title = '仅从历史列表移除，不删除磁盘文件';
+        rmBtn.addEventListener('click', async () => {
+          if (!window.confirm('从历史模板列表移除「' + templateLabel(t) + '」？\n\n仅移除列表记录，不会删除磁盘上的 .btw 文件。')) return;
+          rmBtn.disabled = true;
+          setPrintSettingsMsg('正在移除模板记录...', true);
+          try {
+            await postTemplateAction('remove', { id: t.id }, '已从历史模板移除：' + templateLabel(t));
+          } catch (e) {
+            setPrintSettingsMsg('移除模板失败：' + e.message, false);
+            rmBtn.disabled = false;
+          }
+        });
+        actions.appendChild(rmBtn);
+      }
+      item.appendChild(actions);
+
+      const editor = makeEl('div', 'tpl-alias-editor');
+      editor.style.display = 'none';
+      const aliasInput = document.createElement('input');
+      aliasInput.type = 'text';
+      aliasInput.value = t.alias || '';
+      aliasInput.placeholder = '输入模板别名（留空则用文件名）';
+      aliasInput.maxLength = 80;
+      editor.appendChild(aliasInput);
+      const saveAliasBtn = makeEl('button', 'small primary', '保存别名');
+      const cancelAliasBtn = makeEl('button', 'small', '取消');
+      editor.appendChild(saveAliasBtn);
+      editor.appendChild(cancelAliasBtn);
+      aliasBtn.addEventListener('click', () => {
+        const showing = editor.style.display !== 'none';
+        editor.style.display = showing ? 'none' : 'flex';
+        if (!showing) { aliasInput.focus(); aliasInput.select(); }
+      });
+      cancelAliasBtn.addEventListener('click', () => {
+        editor.style.display = 'none';
+        aliasInput.value = t.alias || '';
+      });
+      saveAliasBtn.addEventListener('click', async () => {
+        saveAliasBtn.disabled = true;
+        setPrintSettingsMsg('正在保存模板别名...', true);
+        try {
+          await postTemplateAction('alias', { id: t.id, alias: aliasInput.value.trim() }, '模板别名已保存');
+        } catch (e) {
+          setPrintSettingsMsg('保存别名失败：' + e.message, false);
+          saveAliasBtn.disabled = false;
+        }
+      });
+      aliasInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); saveAliasBtn.click(); }
+        if (ev.key === 'Escape') {
+          editor.style.display = 'none';
+          aliasInput.value = t.alias || '';
+        }
+      });
+      item.appendChild(editor);
+      list.appendChild(item);
     }
   }
 
@@ -663,6 +845,21 @@
     const el = $('printResult');
     el.className = 'print-result ' + (ok ? 'ok' : 'err');
     el.textContent = text || '';
+  }
+
+  async function postTemplateAction(action, payload, okMsg) {
+    const res = await fetch(apiUrl('/print/template/' + action), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    printOpts = data;
+    fillPrintSettingsForm(data);
+    updatePrintControls();
+    if (okMsg) setPrintSettingsMsg(okMsg, true);
+    return true;
   }
 
   async function fetchPrintSettings(showMsg) {
@@ -719,6 +916,22 @@
     setPrintSettingsMsg('正在刷新...', true);
     const ok = await fetchPrintSettings(true);
     if (!ok) setPrintSettingsMsg('刷新失败，请确认本地服务已启动', false);
+  });
+
+  $('printTemplateSelect').addEventListener('change', async (ev) => {
+    const id = ev.target.value;
+    if (!id) return;
+    const templates = (printOpts && Array.isArray(printOpts.templates)) ? printOpts.templates : [];
+    const t = templates.find(x => String(x.id) === String(id));
+    if (!t) return;
+    ev.target.disabled = true;
+    setPrintSettingsMsg('正在切换模板...', true);
+    try {
+      await postTemplateAction('select', { id }, '已切换打印模板：' + templateLabel(t));
+    } catch (e) {
+      setPrintSettingsMsg('切换模板失败：' + e.message, false);
+      renderQuickTemplateSelect();
+    }
   });
 
   $('cfgTemplateFile').addEventListener('change', async (ev) => {
@@ -795,7 +1008,7 @@
         '配对码：' + dev.pairingCode + '（写入 ' + s.pairingField + '）\n' +
         'BD_ADDR：' + bdAddrValue + '（写入 ' + s.bdAddrField + '）\n' +
         '打印机：' + printerLabel + '\n' +
-        '模板：' + (s.templateResolvedPath || s.templatePath)
+        '模板：' + (s.templateAlias ? s.templateAlias + '（' + (s.templateResolvedPath || s.templatePath) + '）' : (s.templateResolvedPath || s.templatePath))
       );
       if (!ok) return;
     }
@@ -828,6 +1041,7 @@
             bdAddr: data.bdAddr,
             printer: data.printer,
             template: data.template,
+            templateAlias: data.templateAlias,
             count: data.count,
             printedAt: data.printedAt
           };

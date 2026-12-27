@@ -22,7 +22,7 @@ zebra-bridge 做的事：
 4. 内置网页 UI：自动/手动两种方式获取数据，实时转换出多种格式的 MAC、`^3B` 配对码，并渲染 Code 128 配对条码，支持一键复制。
 5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新；检测到主板变化时会提示，并展示上一个版本的主板信息。
 6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
-7. **自动标签打印**：在网页里配置 BarTender 模板（`.btw`，支持直接上传）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
+7. **自动标签打印**：在网页里管理 BarTender 模板（`.btw`，支持上传、历史模板列表、模板别名和快速切换）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
 
 ```
 ┌─────────────┐   COM (ExecCommand)   ┌──────────────────┐   HTTP 127.0.0.1:8787   ┌───────────────┐
@@ -150,7 +150,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    - 每条记录可点击 **「载入」** 填回上方输入区；**「🔄 刷新」** 手动刷新列表；**「🗑️ 清除历史」** 清空列表及当前会话的上一个主板记录。
    - 历史只保存在 `server.ps1` 进程内存中，**重启服务后自动清空**。
 6. **标签打印（BarTender）**
-   - 展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板文件（可填路径或点「📁 上传 .btw」，上传后会保存到 `labels\` 目录）、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
+   - 展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
+   - **历史模板**：上传 `.btw`（保存到 `labels\` 目录）或手动填写模板路径并保存后，模板会进入「📚 历史模板」列表。列表显示别名、文件名和路径，当前使用的模板带「使用中」标记；打印面板顶部的 **「🏷️ 打印模板」下拉框** 或列表里的 **「使用此模板」** 都可快速切换打印对象，无需重新上传。
+   - **模板别名**：点击模板条目上的 **「✏️ 别名」** 可修改别名（如「上配对标」「底座标」，留空则恢复为文件名），别名保存在 `print-config.json`；打印状态栏和确认弹窗都会优先显示别名。
+   - 模板可从列表 **「移除」**（仅移除历史记录，不会删除磁盘上的 `.btw` 文件；当前正在使用的模板需先切换到其他模板才能移除）。上传同名模板会更新文件并保留原别名。
    - 配置就绪且已读取到当前主板后，页面会预览将写入模板的内容：
      - 序列号 → `SerialNumber` 数据源（可改名）
      - `^3B` 配对码（如 `^3B94FB290425D3`）→ 条码 / 二维码数据源 `PairingCode`（可改名）
@@ -326,6 +329,7 @@ console.log(info.serialNumber, info.pairingCode);
     "templatePath": "labels\\pairing.btw",
     "templateResolvedPath": "C:\\zebra-bridge\\labels\\pairing.btw",
     "templateExists": true,
+    "templateAlias": "上配对标",
     "printerName": "Zebra ZT411",
     "bartenderPath": "",
     "bartenderEffectivePath": "C:\\Program Files\\Seagull\\BarTender 2022\\bartend.exe",
@@ -335,6 +339,19 @@ console.log(info.serialNumber, info.pairingCode);
     "bdAddrField": "BD_ADDR",
     "bdAddrPrefix": "BD_ADDR:"
   },
+  "templates": [
+    {
+      "id": "a1b2c3d4e5",
+      "alias": "上配对标",
+      "fileName": "pairing.btw",
+      "path": "labels\\pairing.btw",
+      "resolvedPath": "C:\\zebra-bridge\\labels\\pairing.btw",
+      "exists": true,
+      "isCurrent": true,
+      "addedAt": "2026-12-27T10:00:00.0000000+08:00",
+      "lastUsedAt": "2026-12-27T10:30:00.0000000+08:00"
+    }
+  ],
   "printers": [
     { "name": "Zebra ZT411", "default": true, "workOffline": false }
   ],
@@ -350,6 +367,8 @@ console.log(info.serialNumber, info.pairingCode);
 | `settings.bartenderPath` | 已保存的 BarTender 路径（留空表示自动探测），`bartenderEffectivePath` / `bartenderExists` 为实际探测结果 |
 | `settings.templatePath` | 已保存的模板路径（可为绝对路径，或相对项目目录的路径） |
 | `settings.templateResolvedPath` / `templateExists` | 解析后的模板路径及是否存在 |
+| `settings.templateAlias` | 当前模板的别名（未设置时为文件名） |
+| `templates` | 历史模板列表，按最近使用/添加排序；每项含 `id`、`alias`、`fileName`、`path`、`resolvedPath`、`exists`、`isCurrent`、`addedAt`、`lastUsedAt` |
 | `settings.printerName` | 选中的打印机名称；留空表示使用模板保存的打印机 / 系统默认 |
 | `settings.serialField` / `pairingField` / `bdAddrField` | 模板中的命名数据源名称 |
 | `settings.bdAddrPrefix` | 写入 `BD_ADDR` 数据源时拼在 12 位 MAC 前的前缀，默认 `BD_ADDR:`，可设为空字符串 |
@@ -359,11 +378,23 @@ console.log(info.serialNumber, info.pairingCode);
 
 #### `POST /print/settings` — 保存打印配置
 
-请求体为 JSON，可只传需要修改的字段（`templatePath`、`printerName`、`bartenderPath`、`serialField`、`pairingField`、`bdAddrField`、`bdAddrPrefix`）；三个数据源名称为空会被拒绝，`bdAddrPrefix` 可为空字符串。保存成功返回与 `GET /print/settings` 相同结构，配置写入 `print-config.json`。
+请求体为 JSON，可只传需要修改的字段（`templatePath`、`printerName`、`bartenderPath`、`serialField`、`pairingField`、`bdAddrField`、`bdAddrPrefix`）；三个数据源名称为空会被拒绝，`bdAddrPrefix` 可为空字符串。`templatePath` 指向存在的 `.btw` 文件时会自动加入/更新历史模板并设为当前模板。保存成功返回与 `GET /print/settings` 相同结构，配置写入 `print-config.json`。
 
 #### `POST /print/template?name=xxx.btw` — 上传模板文件
 
-请求体为 `.btw` 文件原始字节（最大 50MB，仅允许 `.btw` 扩展名）。文件保存到项目 `labels\` 目录，并把 `templatePath` 设为 `labels\<文件名>`。上传成功后返回与 `GET /print/settings` 相同结构。网页上的「📁 上传 .btw」即调用此接口。
+请求体为 `.btw` 文件原始字节（最大 50MB，仅允许 `.btw` 扩展名）。文件保存到项目 `labels\` 目录，并把 `templatePath` 设为 `labels\<文件名>`；同时加入历史模板并设为当前模板（同名重传保留原别名）。上传成功后返回与 `GET /print/settings` 相同结构（含 `templates`）。网页上的「📁 上传 .btw」即调用此接口。
+
+#### `POST /print/template/select` — 切换当前打印模板
+
+请求体：`{"id":"模板ID"}`。校验模板文件存在后，把该模板设为当前 `templatePath`，更新 `lastUsedAt` 并移到历史列表最前面，返回与 `GET /print/settings` 相同结构。模板不存在返回 `400`。
+
+#### `POST /print/template/alias` — 设置模板别名
+
+请求体：`{"id":"模板ID","alias":"上配对标"}`。别名最长 80 字符；`alias` 为空时恢复为文件名（去掉 `.btw`）。返回与 `GET /print/settings` 相同结构。
+
+#### `POST /print/template/remove` — 从历史模板移记录
+
+请求体：`{"id":"模板ID"}`。只从历史列表移除记录，**不会删除磁盘上的 `.btw` 文件**；当前正在使用的模板不能移除，返回 `400`。返回与 `GET /print/settings` 相同结构。
 
 #### `POST /print` — 确认打印当前主板标签
 
@@ -391,6 +422,7 @@ console.log(info.serialNumber, info.pairingCode);
   "bdAddrValue": "BD_ADDR:94FB290425D3",
   "printer": "Zebra ZT411",
   "template": "C:\\zebra-bridge\\labels\\pairing.btw",
+  "templateAlias": "上配对标",
   "exitCode": 0,
   "printedAt": "2026-12-27T10:31:00.0000000+08:00",
   "count": 1
@@ -433,7 +465,7 @@ console.log(info.serialNumber, info.pairingCode);
 
 如需修改端口，记得同时重启服务，网页 UI 通过同源地址访问接口，无需改 `index.html`。
 
-打印相关配置（模板路径、打印机、BarTender 路径、数据源名称）在网页「打印设置」中修改并保存在 `print-config.json`，无需编辑 `server.ps1`。
+打印相关配置（模板路径、历史模板及别名、打印机、BarTender 路径、数据源名称、BD_ADDR 前缀）在网页「打印设置」中修改并保存在 `print-config.json`，无需编辑 `server.ps1`。
 
 ---
 

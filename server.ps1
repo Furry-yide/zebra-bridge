@@ -403,11 +403,158 @@ function New-DefaultPrintSettings {
         pairingField  = "PairingCode"
         bdAddrField   = "BD_ADDR"
         bdAddrPrefix  = "BD_ADDR:"
+        templates     = (New-Object System.Collections.ArrayList)
     }
+}
+
+function New-PrintTemplateId {
+    return [Guid]::NewGuid().ToString("N").Substring(0, 10)
+}
+
+function Get-DefaultTemplateAlias([string]$templatePath) {
+    if (-not $templatePath) { return "" }
+    $raw = ([string]$templatePath).Trim().Trim('"')
+    $name = ""
+    try { $name = [System.IO.Path]::GetFileNameWithoutExtension($raw) } catch { $name = "" }
+    if (-not $name) {
+        try { $name = [System.IO.Path]::GetFileName($raw) } catch { $name = "" }
+    }
+    if (-not $name) { $name = $raw }
+    return $name
+}
+
+function Get-TemplatePathKey([string]$templatePath) {
+    if (-not $templatePath) { return "" }
+    $p = ([string]$templatePath).Trim().Trim('"')
+    try { $p = Resolve-ProjectPath $p } catch { }
+    return ($p -replace '/', '\').ToLowerInvariant()
+}
+
+function Initialize-PrintTemplateList {
+    if (-not $script:printSettings) { return }
+    $list = $script:printSettings['templates']
+    if ($null -eq $list) {
+        $script:printSettings['templates'] = New-Object System.Collections.ArrayList
+    } elseif ($list -isnot [System.Collections.ArrayList]) {
+        $copy = New-Object System.Collections.ArrayList
+        foreach ($item in @($list)) {
+            if ($null -ne $item) { [void]$copy.Add($item) }
+        }
+        $script:printSettings['templates'] = $copy
+    }
+}
+
+function Add-PrintTemplateEntry {
+    param(
+        [string]$TemplatePath,
+        [string]$Alias = "",
+        [switch]$Touch
+    )
+    if (-not $TemplatePath) { return $null }
+    if (-not $script:printSettings) { $script:printSettings = New-DefaultPrintSettings }
+    Initialize-PrintTemplateList
+    $list = $script:printSettings['templates']
+    $key = Get-TemplatePathKey $TemplatePath
+    $existing = $null
+    $existingIndex = -1
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $entry = $list[$i]
+        if ((Get-TemplatePathKey ([string]$entry['path'])) -eq $key) {
+            $existing = $entry
+            $existingIndex = $i
+            break
+        }
+    }
+    $now = (Get-Date).ToString("o")
+    if ($existing) {
+        if ($Alias -and -not [string]$existing['alias']) { $existing['alias'] = $Alias }
+        if ($Touch) {
+            $existing['lastUsedAt'] = $now
+            if ($existingIndex -gt 0) {
+                $list.RemoveAt($existingIndex)
+                $list.Insert(0, $existing)
+            }
+        }
+        return $existing
+    }
+    $aliasText = $Alias
+    if (-not $aliasText) { $aliasText = Get-DefaultTemplateAlias $TemplatePath }
+    $entry = @{
+        id        = New-PrintTemplateId
+        path      = $TemplatePath
+        alias     = $aliasText
+        addedAt   = $now
+        lastUsedAt = $now
+    }
+    $list.Insert(0, $entry)
+    while ($list.Count -gt 50) { $list.RemoveAt($list.Count - 1) }
+    return $entry
+}
+
+function Find-PrintTemplateEntryById([string]$id) {
+    if (-not $id) { return $null }
+    Initialize-PrintTemplateList
+    foreach ($entry in $script:printSettings['templates']) {
+        if ([string]$entry['id'] -eq $id) { return $entry }
+    }
+    return $null
+}
+
+function Update-PrintTemplateAlias([string]$id, [string]$alias) {
+    if (-not $id) { throw "缺少模板 ID" }
+    $entry = Find-PrintTemplateEntryById $id
+    if (-not $entry) { throw "未找到模板记录" }
+    $newAlias = ([string]$alias).Trim()
+    if ($newAlias.Length -gt 80) { throw "模板别名不能超过 80 个字符" }
+    if (-not $newAlias) { $newAlias = Get-DefaultTemplateAlias ([string]$entry['path']) }
+    $entry['alias'] = $newAlias
+    Save-PrintSettings
+    return $entry
+}
+
+function Select-PrintTemplate([string]$id) {
+    if (-not $id) { throw "缺少模板 ID" }
+    $entry = Find-PrintTemplateEntryById $id
+    if (-not $entry) { throw "未找到模板记录" }
+    $resolved = ""
+    try { $resolved = Resolve-ProjectPath ([string]$entry['path']) } catch { $resolved = [string]$entry['path'] }
+    if (-not $resolved -or -not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "模板文件不存在：$resolved"
+    }
+    $script:printSettings['templatePath'] = [string]$entry['path']
+    $entry['lastUsedAt'] = (Get-Date).ToString("o")
+    Initialize-PrintTemplateList
+    $list = $script:printSettings['templates']
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if ([string]$list[$i]['id'] -eq $id) {
+            if ($i -gt 0) { $list.RemoveAt($i); $list.Insert(0, $entry) }
+            break
+        }
+    }
+    Save-PrintSettings
+    return $entry
+}
+
+function Remove-PrintTemplate([string]$id) {
+    if (-not $id) { throw "缺少模板 ID" }
+    Initialize-PrintTemplateList
+    $entry = Find-PrintTemplateEntryById $id
+    if (-not $entry) { throw "未找到模板记录" }
+    $currentKey = Get-TemplatePathKey ([string]$script:printSettings['templatePath'])
+    $entryKey = Get-TemplatePathKey ([string]$entry['path'])
+    if ($currentKey -and $entryKey -eq $currentKey) {
+        throw "当前正在使用的模板不能移除，请先选择其他模板"
+    }
+    $list = $script:printSettings['templates']
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if ([string]$list[$i]['id'] -eq $id) { $list.RemoveAt($i); break }
+    }
+    Save-PrintSettings
 }
 
 function Load-PrintSettings {
     $settings = New-DefaultPrintSettings
+    $loadedTemplates = $null
     if (Test-Path -LiteralPath $PRINT_SETTINGS_PATH -PathType Leaf) {
         try {
             $raw = [System.IO.File]::ReadAllText($PRINT_SETTINGS_PATH, [System.Text.Encoding]::UTF8)
@@ -420,6 +567,7 @@ function Load-PrintSettings {
                         if ($null -ne $val) { $settings[$key] = ([string]$val).Trim() }
                     }
                 }
+                if ($names -contains 'templates') { $loadedTemplates = $data.templates }
             }
         } catch {
             Write-Warning "[Print] Failed to load print-config.json: $($_.Exception.Message)"
@@ -428,11 +576,54 @@ function Load-PrintSettings {
     if (-not [string]$settings['serialField']) { $settings['serialField'] = "SerialNumber" }
     if (-not [string]$settings['pairingField']) { $settings['pairingField'] = "PairingCode" }
     if (-not [string]$settings['bdAddrField']) { $settings['bdAddrField'] = "BD_ADDR" }
+    # 规范化模板历史，兼容旧版 print-config.json（没有 templates 字段）
+    $normalized = New-Object System.Collections.ArrayList
+    if ($null -ne $loadedTemplates) {
+        foreach ($t in @($loadedTemplates)) {
+            if ($null -eq $t) { continue }
+            $tNames = @($t.PSObject.Properties.Name)
+            if (-not ($tNames -contains 'path')) { continue }
+            $tp = ([string]$t.path).Trim()
+            if (-not $tp) { continue }
+            $tid = ""
+            if ($tNames -contains 'id') { $tid = ([string]$t.id).Trim() }
+            if (-not $tid) { $tid = New-PrintTemplateId }
+            $ta = ""
+            if ($tNames -contains 'alias') { $ta = ([string]$t.alias).Trim() }
+            if (-not $ta) { $ta = Get-DefaultTemplateAlias $tp }
+            $added = ""
+            if ($tNames -contains 'addedAt') { $added = [string]$t.addedAt }
+            $lastUsed = ""
+            if ($tNames -contains 'lastUsedAt') { $lastUsed = [string]$t.lastUsedAt }
+            $key = Get-TemplatePathKey $tp
+            $dup = $false
+            foreach ($existing in $normalized) {
+                if ((Get-TemplatePathKey ([string]$existing['path'])) -eq $key) { $dup = $true; break }
+            }
+            if ($dup) { continue }
+            [void]$normalized.Add(@{ id = $tid; path = $tp; alias = $ta; addedAt = $added; lastUsedAt = $lastUsed })
+        }
+    }
+    $settings['templates'] = $normalized
     $script:printSettings = $settings
+    # 旧配置已选中的模板如果存在，自动加入模板历史
+    $curPath = [string]$settings['templatePath']
+    if ($curPath) {
+        $curResolved = ""
+        try { $curResolved = Resolve-ProjectPath $curPath } catch { $curResolved = $curPath }
+        if ($curResolved -and (Test-Path -LiteralPath $curResolved -PathType Leaf)) {
+            $curKey = Get-TemplatePathKey $curPath
+            $found = $false
+            foreach ($t in $normalized) {
+                if ((Get-TemplatePathKey ([string]$t['path'])) -eq $curKey) { $found = $true; break }
+            }
+            if (-not $found) { [void](Add-PrintTemplateEntry -TemplatePath $curPath -Touch) }
+        }
+    }
 }
 
 function Save-PrintSettings {
-    $json = ($script:printSettings | ConvertTo-Json -Depth 4)
+    $json = ($script:printSettings | ConvertTo-Json -Depth 6)
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($PRINT_SETTINGS_PATH, $json, $utf8NoBom)
 }
@@ -576,10 +767,40 @@ function Get-PrintOptionsObject {
     $errorMsg = $null
     if ($errors.Count -gt 0) { $errorMsg = ($errors -join '；') }
 
+    $templateItems = New-Object System.Collections.ArrayList
+    $currentTemplateAlias = ""
+    $currentTemplateKey = Get-TemplatePathKey $templateRaw
+    Initialize-PrintTemplateList
+    foreach ($t in $script:printSettings['templates']) {
+        $tPath = [string]$t['path']
+        if (-not $tPath) { continue }
+        $tResolved = ""
+        try { $tResolved = Resolve-ProjectPath $tPath } catch { $tResolved = $tPath }
+        $tExists = $false
+        if ($tResolved -and (Test-Path -LiteralPath $tResolved -PathType Leaf)) { $tExists = $true }
+        $tAlias = [string]$t['alias']
+        if (-not $tAlias) { $tAlias = Get-DefaultTemplateAlias $tPath }
+        $tIsCurrent = ($currentTemplateKey -and ((Get-TemplatePathKey $tPath) -eq $currentTemplateKey))
+        if ($tIsCurrent) { $currentTemplateAlias = $tAlias }
+        [void]$templateItems.Add([ordered]@{
+            id           = [string]$t['id']
+            alias        = $tAlias
+            fileName     = [System.IO.Path]::GetFileName($tPath)
+            path         = $tPath
+            resolvedPath = $tResolved
+            exists       = $tExists
+            isCurrent    = [bool]$tIsCurrent
+            addedAt      = [string]$t['addedAt']
+            lastUsedAt   = [string]$t['lastUsedAt']
+        })
+    }
+    if (-not $currentTemplateAlias -and $templateRaw) { $currentTemplateAlias = Get-DefaultTemplateAlias $templateRaw }
+
     $settingsObj = [ordered]@{
         templatePath           = $templateRaw
         templateResolvedPath   = $templateResolved
         templateExists         = $templateExists
+        templateAlias          = $currentTemplateAlias
         printerName            = $printerName
         bartenderPath          = $btConfigured
         bartenderEffectivePath = $btEffective
@@ -591,6 +812,7 @@ function Get-PrintOptionsObject {
     }
     return [ordered]@{
         settings            = $settingsObj
+        templates           = [object[]]$templateItems
         printers            = [object[]]$printers
         bartenderCandidates = [object[]]@(Get-BarTenderCandidates)
         ready               = ($errors.Count -eq 0)
@@ -629,7 +851,20 @@ function Update-PrintSettingsFromJson($data) {
     if (-not [string]$candidate['serialField'])  { throw "序列号数据源名称不能为空" }
     if (-not [string]$candidate['pairingField']) { throw "配对码数据源名称不能为空" }
     if (-not [string]$candidate['bdAddrField'])  { throw "BD_ADDR 数据源名称不能为空" }
+    $oldTemplatePath = [string]$script:printSettings['templatePath']
     $script:printSettings = $candidate
+    $newTemplatePath = [string]$candidate['templatePath']
+    if ($newTemplatePath) {
+        $resolvedNew = ""
+        try { $resolvedNew = Resolve-ProjectPath $newTemplatePath } catch { $resolvedNew = $newTemplatePath }
+        if ($resolvedNew -and (Test-Path -LiteralPath $resolvedNew -PathType Leaf)) {
+            if ($newTemplatePath -ne $oldTemplatePath) {
+                [void](Add-PrintTemplateEntry -TemplatePath $newTemplatePath -Touch)
+            } else {
+                [void](Add-PrintTemplateEntry -TemplatePath $newTemplatePath)
+            }
+        }
+    }
     Save-PrintSettings
 }
 
@@ -645,7 +880,9 @@ function Import-PrintTemplateFile([string]$fileName, [byte[]]$bytes) {
     }
     $target = Join-Path $labelsDir $safe
     [System.IO.File]::WriteAllBytes($target, $bytes)
-    $script:printSettings['templatePath'] = (Join-Path "labels" $safe)
+    $storedPath = Join-Path "labels" $safe
+    $script:printSettings['templatePath'] = $storedPath
+    [void](Add-PrintTemplateEntry -TemplatePath $storedPath -Touch)
     Save-PrintSettings
     return $target
 }
@@ -798,6 +1035,7 @@ function Invoke-PrintCurrentDevice($data) {
     $pairingField = [string]$settings['pairingField']
     $bdAddrField  = [string]$settings['bdAddrField']
     $bdAddrPrefix = [string]$settings['bdAddrPrefix']
+    $templateAlias = [string]$settings['templateAlias']
     $bdAddrValue  = $bdAddrPrefix + $bdAddr
 
     $fields = @(
@@ -843,6 +1081,7 @@ function Invoke-PrintCurrentDevice($data) {
             bdAddr       = $bdAddr
             printer      = $printerLabel
             template     = $templatePath
+            templateAlias = $templateAlias
             count        = $count
             printedAt    = $printedAt
         }
@@ -857,7 +1096,7 @@ function Invoke-PrintCurrentDevice($data) {
         return @{
             status = 200; ok = $true
             serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr; bdAddrValue = $bdAddrValue
-            printer = $printerLabel; template = $templatePath
+            printer = $printerLabel; template = $templatePath; templateAlias = $templateAlias
             exitCode = $run.ExitCode; printedAt = $printedAt; count = $count
         }
     } catch {
@@ -882,6 +1121,7 @@ function Build-PrintResponseJson($r) {
         bdAddrValue  = $r['bdAddrValue']
         printer      = $r['printer']
         template     = $r['template']
+        templateAlias = $r['templateAlias']
         exitCode     = $r['exitCode']
         printedAt    = $r['printedAt']
         count        = $r['count']
@@ -1243,6 +1483,56 @@ try {
                     $msg = Escape-Json $_.Exception.Message
                     Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
                     Write-Host "[POST] /print/template -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/print/template/select" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    $id = ""
+                    if ($data -and (@($data.PSObject.Properties.Name) -contains 'id')) { $id = [string]$data.id }
+                    $entry = Select-PrintTemplate $id
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /print/template/select -> 200 ($($entry['alias']))"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /print/template/select -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/print/template/alias" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    $id = ""
+                    if ($data -and (@($data.PSObject.Properties.Name) -contains 'id')) { $id = [string]$data.id }
+                    $alias = ""
+                    if ($data -and (@($data.PSObject.Properties.Name) -contains 'alias')) { $alias = [string]$data.alias }
+                    $entry = Update-PrintTemplateAlias $id $alias
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /print/template/alias -> 200 ($($entry['alias']))"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /print/template/alias -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/print/template/remove" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    $id = ""
+                    if ($data -and (@($data.PSObject.Properties.Name) -contains 'id')) { $id = [string]$data.id }
+                    Remove-PrintTemplate $id
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /print/template/remove -> 200"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /print/template/remove -> 400 $($_.Exception.Message)"
                 }
             } elseif ($path -eq "/print" -and $method -eq "POST") {
                 $body = Read-RequestBody $req
