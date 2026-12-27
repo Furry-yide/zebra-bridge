@@ -8,6 +8,13 @@ sdk/End_User_License_Agreement.txt
 # Local runtime config (print settings / uploaded templates are machine-specific)
 print-config.json
 
+# Offline machine-bound license and local signing secrets (never commit)
+license.json
+licenses/
+.license-keys/
+license-private*.xml
+*.private.xml
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

@@ -25,6 +25,15 @@ $PRINT_SETTINGS_PATH   = Join-Path $PSScriptRoot "print-config.json"
 $DEFAULT_LABEL_TEMPLATE = Join-Path $PSScriptRoot "labels\pairing.btw"
 $PRINT_TIMEOUT_SEC     = 20
 $PRINT_TEMPLATE_MAX_BYTES = 52428800
+
+# Offline license verification. The public key is embedded below; the matching private key must be kept offline.
+$LICENSE_PATH    = Join-Path $PSScriptRoot "license.json"
+$LICENSE_PRODUCT = "zebra-bridge"
+# >>> LICENSE PUBLIC KEY >>>
+$LICENSE_PUBLIC_KEY_XML = @'
+<RSAKeyValue><Modulus>lXLmDdnIxRebm7v0HZhjGnuelfOitE/riIkg79hbDpvZLg7UFwxZwsaZwpjbYZ2TwN7MqVhxubpgXg8n7JarFLeNBkJeTUOFDTwKqdelWufY+tCtIVCbq+88sFOigU+EPKnmeVDZd9IwnQQQcrydETNCYyK0Rf9zl4xANAL6iynTbN0a2cUhfvmLHWO94Koc8O0rCKC23D4CKS5zHbBXYW0ArYasyWXdf63+Q8R3toKz2/dyshR3JD74/ZalMGqueG4+wTbve58UJR+mZDcIOiLjMMceZbSGEMvKedk5SqpA7w8MHlB46UGb1prDpRJWuuTnMYFThgTnfKUouktYXw==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>
+'@
+# <<< LICENSE PUBLIC KEY <<<
 $BARTENDER_CANDIDATES = @(
     "C:\Program Files\Seagull\BarTender Suite\bartend.exe",
     "C:\Program Files (x86)\Seagull\BarTender Suite\bartend.exe",
@@ -63,6 +72,8 @@ $script:printSettings = $null
 $script:printBusy     = $false
 $script:printedDevices = @{}
 $script:lastPrint     = $null
+$script:licenseStatus = $null
+$script:machineCodeCache = ""
 
 # ==================== SDK connection ====================
 function New-CoreScannerCom {
@@ -391,6 +402,348 @@ function Clear-DeviceHistory {
     $script:printedDevices = @{}
     $script:lastPrint = $null
     return $count
+}
+
+# ==================== Offline license (machine code + RSA signature) ====================
+function Get-MachineIdentityRaw {
+    $parts = New-Object System.Collections.ArrayList
+    $onWindows = ($env:OS -eq "Windows_NT") -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+    if ($onWindows) {
+        try {
+            $guid = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction Stop).MachineGuid
+            if ($guid) { [void]$parts.Add('machineGuid=' + ([string]$guid).Trim().ToLowerInvariant()) }
+        } catch { }
+        try {
+            $uuid = $null
+            try {
+                $csp = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop | Select-Object -First 1
+                if ($csp -and $csp.UUID) { $uuid = [string]$csp.UUID }
+            } catch { }
+            if (-not $uuid) {
+                try {
+                    $csp = Get-WmiObject -Class Win32_ComputerSystemProduct -ErrorAction Stop | Select-Object -First 1
+                    if ($csp -and $csp.UUID) { $uuid = [string]$csp.UUID }
+                } catch { }
+            }
+            if ($uuid) { [void]$parts.Add('systemUuid=' + $uuid.Trim().ToLowerInvariant()) }
+        } catch { }
+        try {
+            $sysDrive = [string]$env:SystemDrive
+            if (-not $sysDrive) { $sysDrive = 'C:' }
+            $vol = $null
+            try {
+                $ld = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='" + $sysDrive + "'") -ErrorAction Stop | Select-Object -First 1
+                if ($ld -and $ld.VolumeSerialNumber) { $vol = [string]$ld.VolumeSerialNumber }
+            } catch { }
+            if (-not $vol) {
+                try {
+                    $ld = Get-WmiObject -Class Win32_LogicalDisk -Filter ("DeviceID='" + $sysDrive + "'") -ErrorAction Stop | Select-Object -First 1
+                    if ($ld -and $ld.VolumeSerialNumber) { $vol = [string]$ld.VolumeSerialNumber }
+                } catch { }
+            }
+            if ($vol) { [void]$parts.Add('systemVolume=' + $vol.Trim().ToUpperInvariant()) }
+        } catch { }
+    } else {
+        foreach ($f in @('/etc/machine-id', '/var/lib/dbus/machine-id')) {
+            try {
+                if (Test-Path -LiteralPath $f -PathType Leaf) {
+                    $v = [System.IO.File]::ReadAllText($f).Trim()
+                    if ($v) { [void]$parts.Add('machineId=' + $v.ToLowerInvariant()); break }
+                }
+            } catch { }
+        }
+        if ($parts.Count -eq 0) {
+            [void]$parts.Add('host=' + [System.Environment]::MachineName.ToLowerInvariant())
+        }
+    }
+    if ($parts.Count -eq 0) {
+        [void]$parts.Add('host=' + [System.Environment]::MachineName.ToLowerInvariant())
+    }
+    return ($parts -join '|')
+}
+
+function Get-MachineCode {
+    if ($script:machineCodeCache) { return $script:machineCodeCache }
+    $raw = "zebra-bridge|" + (Get-MachineIdentityRaw)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($raw))
+        $hex = ([System.BitConverter]::ToString($hash) -replace '-', '').ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+    $short = $hex.Substring(0, 16)
+    $code = "ZB-" + $short.Substring(0, 4) + "-" + $short.Substring(4, 4) + "-" + $short.Substring(8, 4) + "-" + $short.Substring(12, 4)
+    $script:machineCodeCache = $code
+    return $code
+}
+
+function ConvertTo-NormalizedMachineCode([string]$code) {
+    $s = ([string]$code).Trim().ToUpperInvariant()
+    if ($s -match '^ZB-?([0-9A-F]{4})-?([0-9A-F]{4})-?([0-9A-F]{4})-?([0-9A-F]{4})$') {
+        return "ZB-" + $matches[1] + "-" + $matches[2] + "-" + $matches[3] + "-" + $matches[4]
+    }
+    return $s
+}
+
+function Get-LicenseProperty($obj, [string]$name) {
+    if ($null -eq $obj) { return "" }
+    if ($obj -is [System.Collections.IDictionary]) {
+        foreach ($k in @($obj.Keys)) {
+            if ([string]$k -eq $name) {
+                $v = $obj[$k]
+                if ($null -eq $v) { return "" }
+                return [string]$v
+            }
+        }
+        return ""
+    }
+    $prop = $obj.PSObject.Properties[$name]
+    if ($null -eq $prop -or $null -eq $prop.Value) { return "" }
+    if ($prop.Value -is [System.Array]) { return "" }
+    # PowerShell 7 ConvertFrom-Json converts ISO timestamps to DateTime; restore the canonical UTC format used at signing time.
+    if ($prop.Value -is [DateTime]) {
+        return ([DateTime]$prop.Value).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($prop.Value -is [DateTimeOffset]) {
+        return ([DateTimeOffset]$prop.Value).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    return [string]$prop.Value
+}
+
+function Get-LicenseSigningText($data) {
+    $lines = @(
+        "zebra-bridge-license-v1",
+        "version=" + (Get-LicenseProperty $data 'version'),
+        "product=" + (Get-LicenseProperty $data 'product'),
+        "licenseId=" + (Get-LicenseProperty $data 'licenseId'),
+        "customer=" + (Get-LicenseProperty $data 'customer'),
+        "email=" + (Get-LicenseProperty $data 'email'),
+        "machineCode=" + (Get-LicenseProperty $data 'machineCode'),
+        "issuedAt=" + (Get-LicenseProperty $data 'issuedAt'),
+        "expiresAt=" + (Get-LicenseProperty $data 'expiresAt')
+    )
+    return ($lines -join "`n")
+}
+
+function Get-LicenseExpiryUtc([string]$expiresAt) {
+    $s = ([string]$expiresAt).Trim()
+    if (-not $s) { return $null }
+    if ($s -match '^\d{4}-\d{2}-\d{2}$') {
+        $d = [DateTime]::MinValue
+        $ok = [DateTime]::TryParseExact(
+            $s,
+            "yyyy-MM-dd",
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::None,
+            [ref]$d
+        )
+        if (-not $ok) { return $null }
+        return [DateTime]::SpecifyKind($d.Date.AddDays(1).AddSeconds(-1), [DateTimeKind]::Utc)
+    }
+    $d2 = [DateTime]::MinValue
+    $ok2 = [DateTime]::TryParse(
+        $s,
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal),
+        [ref]$d2
+    )
+    if (-not $ok2) { return $null }
+    return [DateTime]::SpecifyKind($d2, [DateTimeKind]::Utc)
+}
+
+function Test-LicenseData($data, [string]$expectedMachineCode = "") {
+    $expected = $expectedMachineCode
+    if (-not $expected) { $expected = Get-MachineCode }
+    $expectedNorm = ConvertTo-NormalizedMachineCode $expected
+
+    $result = [ordered]@{
+        valid               = $false
+        code                = "INVALID_LICENSE"
+        error               = $null
+        machineCode         = $expectedNorm
+        expectedMachineCode = $expectedNorm
+        licenseMachineCode  = ""
+        product             = ""
+        version             = ""
+        licenseId           = ""
+        customer            = ""
+        email               = ""
+        issuedAt            = ""
+        expiresAt           = ""
+        perpetual           = $false
+    }
+
+    if ($null -eq $data) {
+        $result['code'] = "NO_LICENSE"
+        $result['error'] = "尚未导入许可证，请导入与本机机器码匹配的 license.json"
+        return $result
+    }
+
+    $version = Get-LicenseProperty $data 'version'
+    $product = Get-LicenseProperty $data 'product'
+    $licenseId = Get-LicenseProperty $data 'licenseId'
+    $customer = Get-LicenseProperty $data 'customer'
+    $email = Get-LicenseProperty $data 'email'
+    $licenseMachineCode = Get-LicenseProperty $data 'machineCode'
+    $issuedAt = Get-LicenseProperty $data 'issuedAt'
+    $expiresAt = Get-LicenseProperty $data 'expiresAt'
+    $signatureText = (Get-LicenseProperty $data 'signature').Trim()
+
+    $result['product'] = $product
+    $result['version'] = $version
+    $result['licenseId'] = $licenseId
+    $result['customer'] = $customer
+    $result['email'] = $email
+    $result['issuedAt'] = $issuedAt
+    $result['expiresAt'] = $expiresAt
+    $result['licenseMachineCode'] = ConvertTo-NormalizedMachineCode $licenseMachineCode
+
+    if ($version -ne "1" -or $product -ne $LICENSE_PRODUCT -or -not $licenseId -or -not $licenseMachineCode -or -not $issuedAt) {
+        $result['code'] = "INVALID_LICENSE"
+        $result['error'] = "许可证字段不完整或产品不匹配"
+        return $result
+    }
+    foreach ($v in @($version, $product, $licenseId, $customer, $email, $licenseMachineCode, $issuedAt, $expiresAt)) {
+        if ($v -match "[`r`n]") {
+            $result['code'] = "INVALID_LICENSE"
+            $result['error'] = "许可证字段包含非法换行符"
+            return $result
+        }
+    }
+    if (-not $signatureText) {
+        $result['code'] = "INVALID_SIGNATURE"
+        $result['error'] = "许可证缺少签名"
+        return $result
+    }
+    $sigBytes = $null
+    try {
+        $sigBytes = [Convert]::FromBase64String($signatureText)
+    } catch {
+        $result['code'] = "INVALID_SIGNATURE"
+        $result['error'] = "许可证签名格式错误"
+        return $result
+    }
+    $sigOk = $false
+    try {
+        $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+        try {
+            $rsa.FromXmlString($LICENSE_PUBLIC_KEY_XML)
+            $payload = [System.Text.Encoding]::UTF8.GetBytes((Get-LicenseSigningText $data))
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $sigOk = [bool]$rsa.VerifyData($payload, $sha, $sigBytes)
+            } finally {
+                $sha.Dispose()
+            }
+        } finally {
+            try { $rsa.Dispose() } catch { }
+        }
+    } catch {
+        $sigOk = $false
+    }
+    if (-not $sigOk) {
+        $result['code'] = "INVALID_SIGNATURE"
+        $result['error'] = "许可证签名无效（文件可能被篡改，或不是由对应私钥签发）"
+        return $result
+    }
+
+    if ($result['licenseMachineCode'] -ne $expectedNorm) {
+        $result['code'] = "MACHINE_MISMATCH"
+        $result['error'] = "许可证绑定的机器码与当前电脑不一致（当前机器码：" + $expectedNorm + "）"
+        return $result
+    }
+
+    if ($expiresAt) {
+        $expiryEnd = Get-LicenseExpiryUtc $expiresAt
+        if ($null -eq $expiryEnd) {
+            $result['code'] = "INVALID_LICENSE"
+            $result['error'] = "许可证到期时间格式错误：" + $expiresAt
+            return $result
+        }
+        if ([DateTime]::UtcNow -gt $expiryEnd) {
+            $result['code'] = "EXPIRED"
+            $result['error'] = "许可证已过期（到期日：" + $expiresAt + "）"
+            return $result
+        }
+    } else {
+        $result['perpetual'] = $true
+    }
+
+    $result['valid'] = $true
+    $result['code'] = "OK"
+    $result['error'] = $null
+    return $result
+}
+
+function Get-LicenseStatus {
+    $machineCode = Get-MachineCode
+    $result = $null
+    if (-not (Test-Path -LiteralPath $LICENSE_PATH -PathType Leaf)) {
+        $result = Test-LicenseData $null $machineCode
+    } else {
+        try {
+            $raw = [System.IO.File]::ReadAllText($LICENSE_PATH, [System.Text.Encoding]::UTF8)
+            if (-not $raw.Trim()) {
+                $result = Test-LicenseData $null $machineCode
+                $result['code'] = "INVALID_LICENSE"
+                $result['error'] = "许可证文件为空"
+            } else {
+                $data = $raw | ConvertFrom-Json
+                $result = Test-LicenseData $data $machineCode
+            }
+        } catch {
+            $result = Test-LicenseData $null $machineCode
+            $result['code'] = "INVALID_LICENSE"
+            $result['error'] = "许可证文件解析失败：" + $_.Exception.Message
+        }
+    }
+    $result['licensePath'] = $LICENSE_PATH
+    $script:licenseStatus = $result
+    return $result
+}
+
+function Build-LicenseStatusJson {
+    $st = Get-LicenseStatus
+    $obj = [ordered]@{
+        ok                  = [bool]$st['valid']
+        valid               = [bool]$st['valid']
+        code                = [string]$st['code']
+        error               = $st['error']
+        machineCode         = [string]$st['machineCode']
+        expectedMachineCode = [string]$st['expectedMachineCode']
+        licenseMachineCode  = [string]$st['licenseMachineCode']
+        product             = [string]$st['product']
+        version             = [string]$st['version']
+        licenseId           = [string]$st['licenseId']
+        customer            = [string]$st['customer']
+        email               = [string]$st['email']
+        issuedAt            = [string]$st['issuedAt']
+        expiresAt           = [string]$st['expiresAt']
+        perpetual           = [bool]$st['perpetual']
+        licensePath         = [string]$st['licensePath']
+    }
+    return ($obj | ConvertTo-Json -Depth 4 -Compress)
+}
+
+function Import-LicenseJson([string]$raw) {
+    if (-not $raw -or -not $raw.Trim()) { throw "许可证内容不能为空" }
+    $text = $raw.Trim().TrimStart([char]0xFEFF).Trim()
+    if ($text.Length -gt 65536) { throw "许可证内容过大" }
+    try {
+        $data = $text | ConvertFrom-Json
+    } catch {
+        throw "许可证 JSON 格式错误"
+    }
+    $result = Test-LicenseData $data (Get-MachineCode)
+    if (-not [bool]$result['valid']) {
+        throw ([string]$result['error'])
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($LICENSE_PATH, $text, $utf8NoBom)
+    $st = Get-LicenseStatus
+    if (-not [bool]$st['valid']) { throw ([string]$st['error']) }
+    return $st
 }
 
 # ==================== Printing (BarTender BTXML) ====================
@@ -974,6 +1327,10 @@ function Invoke-BarTenderProcess([string]$exePath, [string]$xmlPath, [int]$timeo
 }
 
 function Invoke-PrintCurrentDevice($data) {
+    $lic = Get-LicenseStatus
+    if (-not [bool]$lic['valid']) {
+        return @{ status = 403; ok = $false; code = "LICENSE_INVALID"; error = ("未授权：" + [string]$lic['error']) }
+    }
     if ($script:printBusy) {
         return @{ status = 409; ok = $false; code = "BUSY"; error = "正在打印中，请稍候再试" }
     }
@@ -1378,6 +1735,13 @@ try {
 }
 
 Load-PrintSettings
+$licenseStartup = Get-LicenseStatus
+if ([bool]$licenseStartup['valid']) {
+    Write-Host "[License] Authorized: $($licenseStartup['customer']) / expires: $(if ($licenseStartup['expiresAt']) { $licenseStartup['expiresAt'] } else { 'perpetual' })"
+} else {
+    Write-Warning "[License] Not authorized: $($licenseStartup['error'])"
+    Write-Host "[License] Machine code: $($licenseStartup['machineCode'])"
+}
 
 Write-Host "========================================"
 Write-Host " Zebra bridge service started"
@@ -1386,6 +1750,7 @@ Write-Host " Device API:  http://127.0.0.1:$PORT/deviceinfo"
 Write-Host " Status API:  http://127.0.0.1:$PORT/status"
 Write-Host " History API: http://127.0.0.1:$PORT/history"
 Write-Host " Print API:   http://127.0.0.1:$PORT/print"
+Write-Host " License API: http://127.0.0.1:$PORT/license"
 Write-Host " Press Ctrl+C to stop"
 Write-Host "========================================"
 
@@ -1423,12 +1788,44 @@ try {
                 continue
             }
 
+            # License gate for printing and print configuration routes (device info/UI remain available so the machine code can be read)
+            if ($method -eq "POST" -and @("/print", "/print/settings", "/print/template", "/print/template/select", "/print/template/alias", "/print/template/remove") -contains $path) {
+                $licGate = Get-LicenseStatus
+                if (-not [bool]$licGate['valid']) {
+                    $licMsg = Escape-Json ("未授权：" + [string]$licGate['error'])
+                    Send-Json $res 403 ('{"ok":false,"code":"LICENSE_INVALID","error":"' + $licMsg + '"}')
+                    Write-Host "[HTTP] $method $path -> 403 LICENSE_INVALID"
+                    $res.Close()
+                    continue
+                }
+            }
+
             if (($path -eq "/" -or $path -eq "/index.html") -and $method -eq "GET") {
                 if (Test-Path -LiteralPath $indexPath) {
                     $buf = [System.IO.File]::ReadAllBytes($indexPath)
                     Send-Response $res 200 "text/html; charset=utf-8" $buf
                 } else {
                     Send-Json $res 404 '{"error":"index.html not found"}'
+                }
+            } elseif ($path -eq "/license" -and $method -eq "GET") {
+                try {
+                    $json = Build-LicenseStatusJson
+                    Send-Json $res 200 $json
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 500 ('{"ok":false,"valid":false,"code":"ERROR","error":"' + $msg + '"}')
+                }
+            } elseif ($path -eq "/license" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $st = Import-LicenseJson $body
+                    $json = Build-LicenseStatusJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /license -> 200 (customer=$($st['customer']), expires=$($st['expiresAt']))"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"valid":false,"code":"LICENSE_REJECTED","error":"' + $msg + '"}')
+                    Write-Host "[POST] /license -> 400 $($_.Exception.Message)"
                 }
             } elseif ($path -eq "/history" -and $method -eq "GET") {
                 $json = Build-HistoryJson

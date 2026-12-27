@@ -121,6 +121,31 @@
   .badge.warn { background:#fef3c7; color:#92400e; }
   .print-server-note { font-size:.74rem; color:#9a3412; margin-top:10px; line-height:1.5; }
 
+  /* 离线授权许可 */
+  .license-panel { background:#f8fafc; border:1.5px solid #e2e8f0; border-radius:16px; padding:12px 16px; margin-bottom:18px; }
+  .license-panel.ok { background:#f0fdf4; border-color:#bbf7d0; }
+  .license-panel.invalid { background:#fef2f2; border-color:#fecaca; }
+  .license-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .license-head-left { display:flex; align-items:center; gap:10px; min-width:0; }
+  .license-icon { font-size:1.2rem; flex:none; }
+  .license-title { font-weight:700; font-size:.9rem; color:#1e293b; }
+  .license-sub { font-size:.76rem; color:#64748b; margin-top:2px; line-height:1.5; word-break:break-all; }
+  .license-panel.invalid .license-sub { color:#b91c1c; }
+  .license-badge { border-radius:999px; padding:3px 10px; font-size:.74rem; font-weight:700; background:#e2e8f0; color:#475569; white-space:nowrap; }
+  .license-badge.ok { background:#dcfce7; color:#166534; }
+  .license-badge.err { background:#fee2e2; color:#b91c1c; }
+  .license-machine { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; font-size:.8rem; color:#475569; }
+  .license-machine code { background:#fff; border:1px solid #dbe3ee; border-radius:8px; padding:4px 10px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:.86rem; font-weight:700; color:#0f172a; letter-spacing:.5px; }
+  .license-details { margin-top:10px; border-top:1px dashed #dbe3ee; padding-top:8px; }
+  .license-details summary { cursor:pointer; font-weight:700; font-size:.8rem; color:#334155; user-select:none; }
+  .license-info { margin:8px 0; font-size:.78rem; line-height:1.7; color:#475569; }
+  .license-info .li-row { display:flex; gap:8px; flex-wrap:wrap; }
+  .license-info .li-k { color:#64748b; min-width:82px; font-weight:600; }
+  .license-info .li-v { color:#0f172a; word-break:break-all; }
+  .license-details textarea { margin-top:8px; font-size:.78rem; min-height:78px; }
+  .license-details .row { margin:8px 0 0; }
+  .license-details .file-btn { padding:6px 12px; font-size:.78rem; }
+
   .err { color:#b91c1c; background:#fee2e2; padding:8px 14px; border-radius:30px; font-size:.85rem; font-weight:500; display:inline-block; margin-top:8px; }
   .note { font-size:.78rem; color:#7b8a9e; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px; line-height:1.6; }
   .note b { color:#475569; }
@@ -140,6 +165,36 @@
     <span class="dot" id="connDot"></span>
     <span class="conn-text" id="connText">本地服务未连接</span>
     <button class="primary small" id="fetchBtn">🔌 从本地服务获取</button>
+  </div>
+
+  <!-- 离线授权许可 -->
+  <div class="license-panel" id="licensePanel">
+    <div class="license-head">
+      <div class="license-head-left">
+        <span class="license-icon">🔑</span>
+        <div>
+          <div class="license-title" id="licenseTitle">正在读取授权信息...</div>
+          <div class="license-sub" id="licenseSub">请稍候</div>
+        </div>
+      </div>
+      <span class="license-badge" id="licenseBadge">检查中</span>
+    </div>
+    <div class="license-machine">
+      <span>本机机器码：</span>
+      <code id="licenseMachineCode">—</code>
+      <button class="small" id="copyMachineCode">复制</button>
+    </div>
+    <details class="license-details" id="licenseDetails">
+      <summary>查看授权信息 / 导入许可证</summary>
+      <div class="license-info" id="licenseInfo"></div>
+      <textarea id="licenseInput" rows="4" placeholder="粘贴 license.json 内容，或选择下方许可证文件..."></textarea>
+      <div class="row">
+        <label class="file-btn" for="licenseFile">📁 选择 license.json<input type="file" id="licenseFile" accept=".json,application/json"></label>
+        <button class="primary small" id="importLicenseBtn">导入许可证</button>
+        <span class="print-result" id="licenseMsg"></span>
+      </div>
+      <div class="hint">许可证绑定本机机器码，离线验签，无需联网。请把上面的机器码发给软件提供方，获取对应的 license.json 后导入；导入后保存为项目目录下的 license.json。</div>
+    </details>
   </div>
 
   <!-- 主板变更提示 -->
@@ -518,6 +573,147 @@
     connText.textContent = text;
   }
 
+  // ---------- 离线授权许可 ----------
+  let licenseStatus = null;
+  let licenseUiReady = false;
+
+  function showLicenseMsg(text, ok) {
+    const el = $('licenseMsg');
+    if (!el) return;
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+
+  function licenseStateLabel(st) {
+    if (!st) return { cls: 'license-badge', text: '检查中' };
+    if (st.valid) return { cls: 'license-badge ok', text: '已授权' };
+    if (st.code === 'EXPIRED') return { cls: 'license-badge err', text: '已过期' };
+    if (st.code === 'MACHINE_MISMATCH') return { cls: 'license-badge err', text: '机器码不匹配' };
+    if (st.code === 'INVALID_SIGNATURE') return { cls: 'license-badge err', text: '签名无效' };
+    return { cls: 'license-badge err', text: '未授权' };
+  }
+
+  function renderLicense() {
+    const panel = $('licensePanel');
+    if (!panel) return;
+    const st = licenseStatus;
+    const badge = $('licenseBadge');
+    const title = $('licenseTitle');
+    const sub = $('licenseSub');
+    const mcEl = $('licenseMachineCode');
+    const info = $('licenseInfo');
+    if (!st) {
+      badge.className = 'license-badge';
+      badge.textContent = '检查中';
+      title.textContent = '正在读取授权信息...';
+      sub.textContent = '请稍候';
+      mcEl.textContent = '—';
+      return;
+    }
+    const label = licenseStateLabel(st);
+    badge.className = label.cls;
+    badge.textContent = label.text;
+    panel.className = 'license-panel ' + (st.valid ? 'ok' : 'invalid');
+    const machineCode = st.machineCode || st.expectedMachineCode || '—';
+    mcEl.textContent = machineCode;
+    if (st.valid) {
+      title.textContent = '软件已授权' + (st.customer ? ' · ' + st.customer : '');
+      sub.textContent = st.perpetual ? '永久授权，可正常使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
+    } else {
+      title.textContent = '软件未授权，打印功能已锁定';
+      sub.textContent = st.error || '请导入与本机机器码匹配的 license.json';
+    }
+    info.innerHTML = '';
+    const addRow = (k, v) => {
+      if (!v) return;
+      const row = makeEl('div', 'li-row');
+      row.appendChild(makeEl('span', 'li-k', k));
+      row.appendChild(makeEl('span', 'li-v', String(v)));
+      info.appendChild(row);
+    };
+    addRow('授权状态', st.valid ? '已授权' : (st.error || st.code || '未授权'));
+    addRow('当前机器码', machineCode);
+    addRow('许可证机器码', st.licenseMachineCode);
+    addRow('授权给', st.customer);
+    addRow('邮箱', st.email);
+    addRow('许可证编号', st.licenseId);
+    addRow('签发时间', st.issuedAt);
+    addRow('有效期', st.valid ? (st.perpetual ? '永久' : ('至 ' + (st.expiresAt || ''))) : st.expiresAt);
+    if (!licenseUiReady) {
+      $('licenseDetails').open = !st.valid;
+      licenseUiReady = true;
+    }
+    updatePrintControls();
+  }
+
+  async function fetchLicense(showMsg) {
+    try {
+      const res = await fetch(apiUrl('/license'), { method: 'GET', cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      licenseStatus = data;
+      renderLicense();
+      if (showMsg) showLicenseMsg('授权状态已刷新', true);
+      return true;
+    } catch (e) {
+      if (showMsg) showLicenseMsg('读取授权信息失败：' + e.message, false);
+      return false;
+    }
+  }
+
+  async function importLicenseFromText(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      showLicenseMsg('请先粘贴许可证内容或选择 license.json 文件', false);
+      return;
+    }
+    const btn = $('importLicenseBtn');
+    btn.disabled = true;
+    showLicenseMsg('正在验证许可证...', true);
+    try {
+      const res = await fetch(apiUrl('/license'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: trimmed
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.valid) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+      licenseStatus = data;
+      licenseUiReady = true;
+      renderLicense();
+      showLicenseMsg('许可证导入成功' + (data.customer ? '：' + data.customer : ''), true);
+      $('licenseInput').value = '';
+      await fetchPrintSettings(false);
+    } catch (e) {
+      showLicenseMsg('导入失败：' + e.message, false);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  $('copyMachineCode').addEventListener('click', () => {
+    const text = $('licenseMachineCode').textContent;
+    if (!text || text === '—') return;
+    copyText(text, $('copyMachineCode'));
+  });
+  $('importLicenseBtn').addEventListener('click', () => importLicenseFromText($('licenseInput').value));
+  $('licenseFile').addEventListener('change', async (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      $('licenseInput').value = text;
+      await importLicenseFromText(text);
+    } catch (e) {
+      showLicenseMsg('读取许可证文件失败：' + e.message, false);
+    } finally {
+      input.value = '';
+    }
+  });
+
   // ---------- 标签打印 ----------
   let printOpts = null;          // GET /print/settings 返回的配置与就绪状态
   let printBusy = false;
@@ -586,19 +782,23 @@
 
   function updatePrintControls() {
     const ready = !!(printOpts && printOpts.ready);
+    const licensed = !!(licenseStatus && licenseStatus.valid);
     const dev = currentPrintDevice();
     const dot = $('printDot');
     const text = $('printReadyText');
     if (!printOpts) {
       dot.className = 'dot';
       text.textContent = '正在读取打印配置...';
-    } else if (ready) {
+    } else if (ready && licensed) {
       dot.className = 'dot on';
       const s = printOpts.settings || {};
       const printer = s.printerName ? ('打印机：' + s.printerName) : '打印机：模板默认';
       const tmpl = s.templateResolvedPath || s.templatePath || '';
       const tmplLabel = s.templateAlias ? (s.templateAlias + '（' + tmpl + '）') : tmpl;
       text.textContent = '打印就绪 · ' + printer + ' · 模板：' + tmplLabel;
+    } else if (ready && !licensed) {
+      dot.className = 'dot err';
+      text.textContent = licenseStatus ? ('打印未授权：' + (licenseStatus.error || '请先导入许可证')) : '正在检查授权...';
     } else {
       dot.className = 'dot err';
       text.textContent = '打印未就绪：' + (printOpts.error || '请在下方完成打印设置');
@@ -609,9 +809,11 @@
     if (printBusy) {
       btn.textContent = '⏳ 正在打印...';
       btn.disabled = true;
+      btn.title = '';
     } else {
       btn.textContent = lp ? ('🖨️ 重新打印标签（已打印 ' + (lp.count || 1) + ' 次）') : '🖨️ 确认并打印标签';
-      btn.disabled = !(ready && dev);
+      btn.disabled = !(ready && dev && licensed);
+      btn.title = licensed ? '' : '请先导入有效许可证';
     }
     renderPrintPreview();
   }
@@ -1051,6 +1253,9 @@
       } else {
         const msg = data.error || ('打印失败（HTTP ' + res.status + '）');
         setPrintResult('打印失败：' + msg, false);
+        if (data.code === 'LICENSE_INVALID') {
+          fetchLicense(false);
+        }
         if (data.code === 'DEVICE_CHANGED' || data.code === 'NO_DEVICE' || data.code === 'NOT_READY') {
           fetchPrintSettings(false);
         }
@@ -1463,12 +1668,19 @@
     updatePrintControls();
     setConn('', '正在连接本地服务...');
     refreshHistory();
+    fetchLicense(false);
     fetchPrintSettings(false);
     checkStatus();
     setInterval(checkStatus, POLL_MS);
+    setInterval(() => fetchLicense(false), 60000);
   });
   // 从后台标签页切回来时立即检查一次（后台标签页的定时器会被浏览器降频）
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkStatus(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      checkStatus();
+      fetchLicense(false);
+    }
+  });
 })();
 </script>
 </body>

@@ -23,6 +23,7 @@ zebra-bridge 做的事：
 5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新；检测到主板变化时会提示，并展示上一个版本的主板信息。
 6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
 7. **自动标签打印**：在网页里管理 BarTender 模板（`.btw`，支持上传、历史模板列表、模板别名和快速切换）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
+8. **离线授权许可**：基于机器码 + RSA 签名许可证的离线验签，无需自建服务器或联网；未授权 / 过期 / 机器码不匹配时锁定打印与打印配置功能，网页内可查看机器码并导入 `license.json`。
 
 ```
 ┌─────────────┐   COM (ExecCommand)   ┌──────────────────┐   HTTP 127.0.0.1:8787   ┌───────────────┐
@@ -149,8 +150,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    - 页面底部列出本次服务运行期间成功读取过的设备，包含序列号、型号、蓝牙 MAC、配对码、首次/最近读取时间，按最近读取排序。
    - 每条记录可点击 **「载入」** 填回上方输入区；**「🔄 刷新」** 手动刷新列表；**「🗑️ 清除历史」** 清空列表及当前会话的上一个主板记录。
    - 历史只保存在 `server.ps1` 进程内存中，**重启服务后自动清空**。
-6. **标签打印（BarTender）**
-   - 展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
+6. **离线授权许可（机器码绑定）**
+   - 页面顶部「🔑 授权许可」区域显示**本机机器码**（格式 `ZB-XXXX-XXXX-XXXX-XXXX`），可一键复制后发给软件提供方。
+   - 收到对应的 `license.json` 后，展开「查看授权信息 / 导入许可证」，粘贴文件内容或点击「📁 选择 license.json」选择文件，再点击「导入许可证」。验证通过后会保存为项目目录下的 `license.json`（已加入 `.gitignore`），页面显示授权客户和到期日。
+   - 许可证离线验证：校验 RSA 签名、产品名、机器码和有效期，不联网。**未授权、已过期或机器码不匹配时，`/print`、保存打印设置、上传/切换/编辑模板都会被服务端拒绝（`403 LICENSE_INVALID`）**；设备信息读取和手动条码工具仍可使用。
+   - 换电脑、重装系统（`MachineGuid` 变化）或更换系统盘/主板后机器码可能变化，需要重新签发许可证。许可证绑定本机，复制整个软件目录到另一台电脑不会生效。
+7. **标签打印（BarTender）**
+   - 需先导入有效许可证，否则无法保存打印设置和打印。展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
    - **历史模板**：上传 `.btw`（保存到 `labels\` 目录）或手动填写模板路径并保存后，模板会进入「📚 历史模板」列表。列表显示别名、文件名和路径，当前使用的模板带「使用中」标记；打印面板顶部的 **「🏷️ 打印模板」下拉框** 或列表里的 **「使用此模板」** 都可快速切换打印对象，无需重新上传。
    - **模板别名**：点击模板条目上的 **「✏️ 别名」** 可修改别名（如「上配对标」「底座标」，留空则恢复为文件名），别名保存在 `print-config.json`；打印状态栏和确认弹窗都会优先显示别名。
    - 模板可从列表 **「移除」**（仅移除历史记录，不会删除磁盘上的 `.btw` 文件；当前正在使用的模板需先切换到其他模板才能移除）。上传同名模板会更新文件并保留原别名。
@@ -429,9 +435,50 @@ console.log(info.serialNumber, info.pairingCode);
 }
 ```
 
-常见错误：`400 NOT_READY`（缺少模板 / BarTender / 打印机不可用）、`409 NO_DEVICE`（尚未读取到主板）、`409 DEVICE_CHANGED`（请求确认的主板与服务端当前快照不一致）、`409 ALREADY_PRINTED`（同一主板已打印过，需带 `"reprint": true` 重新打印）、`409 BUSY`（正在打印中）、`500 BARTENDER_FAILED` / `PRINT_FAILED`（BarTender 返回非 0 或启动失败/超时）。
+常见错误：`403 LICENSE_INVALID`（未授权 / 许可证过期 / 机器码不匹配）、`400 NOT_READY`（缺少模板 / BarTender / 打印机不可用）、`409 NO_DEVICE`（尚未读取到主板）、`409 DEVICE_CHANGED`（请求确认的主板与服务端当前快照不一致）、`409 ALREADY_PRINTED`（同一主板已打印过，需带 `"reprint": true` 重新打印）、`409 BUSY`（正在打印中）、`500 BARTENDER_FAILED` / `PRINT_FAILED`（BarTender 返回非 0 或启动失败/超时）。
 
 > 打印通过生成临时 BTXML 文件并执行 `bartend.exe /X /XMLScript="<临时文件>"` 完成，BTXML 内包含 `<Format>`、`<PrintSetup><EnablePrompting>false</EnablePrompting><Printer>` 和三个 `<NamedSubString>`。单次调用最长等待 20 秒（`$PRINT_TIMEOUT_SEC`），期间本地服务的其他请求会等待，前端已做防重复提交。需要 BarTender Automation 或 Enterprise 授权才支持命令行自动化；若模板条码编码与扫码结果不一致，请先在 BarTender 中调整模板。
+
+#### `GET /license` — 查看离线授权状态
+
+无需许可证即可访问，返回当前机器码和验签结果：
+
+```json
+{
+  "ok": true,
+  "valid": true,
+  "code": "OK",
+  "error": null,
+  "machineCode": "ZB-1A2B-3C4D-5E6F-7081",
+  "expectedMachineCode": "ZB-1A2B-3C4D-5E6F-7081",
+  "licenseMachineCode": "ZB-1A2B-3C4D-5E6F-7081",
+  "product": "zebra-bridge",
+  "version": "1",
+  "licenseId": "939BE2C01D9E",
+  "customer": "示例客户",
+  "email": "customer@example.com",
+  "issuedAt": "2026-12-27T04:34:30Z",
+  "expiresAt": "2027-12-31",
+  "perpetual": false,
+  "licensePath": "C:\\zebra-bridge\\license.json"
+}
+```
+
+未授权时 `valid=false`，`code` 可能为：`NO_LICENSE`（没有许可证文件）、`INVALID_SIGNATURE`（签名无效/被篡改）、`MACHINE_MISMATCH`（机器码不匹配）、`EXPIRED`（已过期）、`INVALID_LICENSE`（字段/格式错误）。`GET /license` 始终返回 HTTP `200`，用 `valid` 判断授权状态。
+
+#### `POST /license` — 导入许可证
+
+请求体为 `license.json` 的原始 JSON 内容。服务端先用内置公钥验签并校验机器码/有效期，通过后写入项目目录 `license.json` 并返回与 `GET /license` 相同的结构；校验失败返回 `400 {"ok":false,"valid":false,"code":"LICENSE_REJECTED","error":"..."}`（不会覆盖原有有效许可证）。
+
+#### 授权拦截
+
+以下接口在许可证无效时返回 `403`：
+
+```json
+{ "ok": false, "code": "LICENSE_INVALID", "error": "未授权：许可证已过期（到期日：2026-01-01）" }
+```
+
+受影响接口：`POST /print`、`POST /print/settings`、`POST /print/template`、`POST /print/template/select`、`POST /print/template/alias`、`POST /print/template/remove`。`GET /license`、`POST /license`、`GET /print/settings`、`GET/POST /deviceinfo` 等读取接口不受影响，方便未授权用户查看机器码和导入许可证。
 
 #### 其他
 
@@ -440,6 +487,76 @@ console.log(info.serialNumber, info.pairingCode);
 | `GET /`、`GET /index.html` | 返回网页 UI |
 | `OPTIONS *` | CORS 预检，返回 `200` |
 | 其他路径 | `404 {"error":"not found"}` |
+
+---
+
+## 离线授权与签发
+
+### 工作原理
+
+- **机器码**：`server.ps1` 收集 Windows 的 `MachineGuid`、主板/系统 UUID（`Win32_ComputerSystemProduct.UUID`）、系统盘卷序列号（`Win32_LogicalDisk.VolumeSerialNumber`；均取不到时会回退），拼接后做 SHA-256，取前 16 位十六进制格式化为 `ZB-XXXX-XXXX-XXXX-XXXX`。结果在单台电脑上保持稳定。
+- **许可证**：JSON 文件 `license.json`，包含 `version=1`、`product="zebra-bridge"`、`licenseId`、`customer`、`email`、`machineCode`、`issuedAt`、`expiresAt`（空或省略表示永久）、`signature`。
+- **签名内容**：按固定顺序拼接的 UTF-8 文本（与服务端验签完全一致）：
+
+  ```text
+  zebra-bridge-license-v1
+  version=1
+  product=zebra-bridge
+  licenseId=<编号>
+  customer=<客户名称>
+  email=<邮箱>
+  machineCode=<机器码>
+  issuedAt=<UTC 签发时间>
+  expiresAt=<yyyy-MM-dd 或空>
+  ```
+
+  使用 RSA-2048 + SHA-256（PKCS#1 v1.5）签名，`signature` 为 Base64。
+- **验签与拦截**：`server.ps1` 内置**公钥**（`$LICENSE_PUBLIC_KEY_XML`），运行时不联网；验证签名、产品名、机器码和有效期（`expiresAt` 为日期时按 UTC 当日 23:59:59 截止）。验签失败/缺失/过期/机器码不匹配时，所有 `POST /print*`（打印、保存打印设置、上传/切换模板、模板别名/移除）返回 `403`，错误码 `LICENSE_INVALID`；`GET /license` 可随时查看状态和本机机器码。
+
+### 生成密钥（只需一次，供应方离线保存）
+
+在可信电脑的项目目录运行：
+
+```powershell
+.\license-tool.ps1 -Action keygen
+```
+
+- 默认在用户目录生成私钥：Windows 为 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`，macOS/Linux 为 `~/.zebra-bridge-license/private-key.xml`（可用 `-PrivateKeyPath` 指定其他位置）。
+- 同时会把公钥自动写入 `server.ps1` 的 `LICENSE PUBLIC KEY` 标记区块（保留 UTF-8 BOM）。
+- **私钥只留在自己手里并做好离线备份，绝对不要提交到 Git、不要压进分发的 ZIP、不要发给客户。** 本项目仓库只包含公钥；私钥路径已在 `.gitignore` 中忽略。重新执行 `keygen -Force` 会导致所有已签发许可证失效。
+
+> 当前仓库的 `server.ps1` 已内置一把公钥；对应的私钥在本机 `~/.zebra-bridge-license/private-key.xml`。如果你要发给别人的是新克隆/新生成的密钥，请以自己运行 `keygen` 后写入的公钥为准。
+
+### 签发许可证
+
+客户打开软件后把页面显示的机器码发给你，然后在你自己的电脑上（只需私钥，不需要客户机器）运行：
+
+```powershell
+.\license-tool.ps1 -Action issue `
+  -MachineCode "ZB-1A2B-3C4D-5E6F-7081" `
+  -Customer "客户名称" `
+  -Email "customer@example.com" `
+  -ExpiresAt 2027-12-31 `
+  -OutputPath ".\issued\license.json"
+```
+
+- `-ExpiresAt` 格式为 `yyyy-MM-dd`，按 UTC 日期计算；省略或留空表示永久授权。
+- `-Customer` / `-Email` 会显示在网页授权信息里；`-LicenseId` 可自定义编号（默认随机 12 位）。
+- 把生成的 `license.json` 发给客户，让客户在网页「导入许可证」即可；也可以直接把文件放到客户项目目录下命名为 `license.json`。
+
+### 分发建议
+
+1. 分发前删除项目目录下的 `license.json`、`print-config.json`，确认不包含 `.zebra-bridge-license` 或任何私钥文件。
+2. 不要把 `license-tool.ps1` 和私钥交给客户；客户端只需要 `server.ps1`、`index.html`、`start.bat` 等运行文件（以及公钥已内嵌的 `server.ps1`）。
+3. 每次给客户签发绑定其机器码的许可证；如果客户换机或倒卖，旧许可证在别的机器上无法通过机器码校验，过期后也无法使用。
+
+### 安全边界（请务必了解）
+
+离线许可能防止“直接复制软件目录到别的电脑使用”、阻止没有许可证的人使用打印功能，也能通过客户名/编号做一定追溯；但由于本项目是**明文 PowerShell + HTML**：
+
+- 懂技术的人可以直接修改 `server.ps1` / `index.html` 删除验签代码，或者替换内置公钥后自己签许可证；RSA 只能保证许可证不能在不改软件的前提下伪造。
+- 所以它适合作为轻量级防转卖/授权提示，不是绝对防破解。若需要更强保护，需要把关键校验放到服务端/云函数，或把程序打包为 exe 并做代码混淆/加壳。
+- 机器码由系统 `MachineGuid` 等硬件/系统信息派生；重装系统、更换主板或系统盘会改变机器码，需要重新签发。
 
 ---
 
@@ -462,6 +579,8 @@ console.log(info.serialNumber, info.pairingCode);
 | `$DEFAULT_LABEL_TEMPLATE` | `labels\pairing.btw` | 默认标签模板路径 |
 | `$PRINT_TIMEOUT_SEC` | `20` | 等待 BarTender 打印进程退出的最长秒数 |
 | `$PRINT_TEMPLATE_MAX_BYTES` | `52428800` | 上传模板大小上限（50MB） |
+| `$LICENSE_PATH` | `license.json` | 许可证文件路径（项目目录下，已加入 `.gitignore`） |
+| `$LICENSE_PUBLIC_KEY_XML` | 内置 RSA 公钥 | 许可证验签公钥（由 `license-tool.ps1 -Action keygen` 自动写入；私钥不要放进仓库） |
 
 如需修改端口，记得同时重启服务，网页 UI 通过同源地址访问接口，无需改 `index.html`。
 
@@ -513,6 +632,18 @@ console.log(info.serialNumber, info.pairingCode);
 **Q：打印设置保存在哪里？**
 保存在项目目录的 `print-config.json`（已加入 `.gitignore`）。删除该文件或通过接口重新保存即可恢复默认配置；历史打印次数仅在本次服务内存中，重启后清空。
 
+**Q：页面提示「软件未授权，打印功能已锁定」怎么办？**
+页面顶部会显示本机机器码（`ZB-XXXX-XXXX-XXXX-XXXX`），复制后发给软件提供方，获取对应机器码的 `license.json`，然后展开「查看授权信息 / 导入许可证」粘贴内容或选择文件导入。导入成功后立即解锁打印。许可证离线验证，不联网。
+
+**Q：换了电脑 / 重装系统后提示机器码不匹配或签名无效？**
+机器码由 Windows `MachineGuid`、主板/系统 UUID、系统盘卷序列号等派生；换电脑、重装系统或更换硬件后机器码会变化，需要重新把新机器码发给提供方签发新许可证。把旧的 `license.json` 复制到另一台电脑不会生效。
+
+**Q：如何给客户签发许可证？私钥放哪里？**
+在你自己电脑的项目目录运行 `.\license-tool.ps1 -Action keygen` 生成密钥（公钥自动写入 `server.ps1`，私钥默认保存在 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），再用 `.\license-tool.ps1 -Action issue -MachineCode "ZB-..." -Customer "客户名" -ExpiresAt 2027-12-31 -OutputPath .\issued\license.json` 签发。私钥不要提交、不要随软件分发；分发前删除项目里的 `license.json` 和 `license-tool.ps1`。详见「离线授权与签发」。
+
+**Q：离线许可证能完全防止别人倒卖软件吗？**
+不能完全防止。它能防止直接把软件目录复制到别的电脑使用（机器码不匹配），并要求许可证签名有效、未过期；但本工具是明文 PowerShell + HTML，懂技术的人仍可直接修改脚本删除验签逻辑或替换公钥。若需要更强保护，应把关键校验放到服务端/云函数，或对程序打包混淆。详见「安全边界」。
+
 ---
 
 ## 目录结构
@@ -520,8 +651,10 @@ console.log(info.serialNumber, info.pairingCode);
 ```
 zebra-bridge/
 ├── start.bat            # Windows 一键启动（检查驱动 → 启动服务 → 打开网页）
-├── server.ps1           # HTTP 桥接服务（CoreScanner COM → JSON API）
-├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 打印设置/确认）
+├── server.ps1           # HTTP 桥接服务（CoreScanner COM → JSON API，内置许可证公钥）
+├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 授权许可 + 打印设置/确认）
+├── license-tool.ps1     # 供应方离线签发许可证工具（keygen / issue；客户端分发时可删除）
+├── license.json         # 本机许可证（导入后生成，已忽略，不提交）
 ├── labels/              # 上传的 .btw 模板目录（运行后自动创建，可自行放置模板）
 ├── print-config.json    # 本地打印设置（首次保存后生成，已忽略，不提交）
 ├── sdk/
@@ -530,14 +663,17 @@ zebra-bridge/
 ├── .gitignore
 ├── LICENSE
 └── README.md
+
+> 私钥默认保存在用户目录 `~/.zebra-bridge-license/private-key.xml`（Windows 为 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），不在项目目录内，也不应分发。
 ```
 
 ---
 
 ## 安全与隐私说明
 
-- 服务仅监听本机回环地址 `127.0.0.1` / `localhost`，不对局域网或公网开放，且不发送任何数据到外部网络。
-- 接口无鉴权；写操作（删除历史、保存打印设置、上传模板、触发打印）会校验 `Origin` 只允许本机服务页面，但仍请勿将服务直接暴露到不可信网络。
+- 服务仅监听本机回环地址 `127.0.0.1` / `localhost`，不对局域网或公网开放，且不发送任何数据到外部网络（包括许可证验证，完全离线）。
+- 接口无账号鉴权；写操作（删除历史、保存打印设置、上传模板、触发打印、导入许可证）会校验 `Origin` 只允许本机服务页面，但仍请勿将服务直接暴露到不可信网络。
+- 离线许可证只包含公钥验签逻辑；私钥只由供应方离线保存。由于客户端是明文脚本，离线许可不能阻止直接改代码绕过，详见「安全边界（请务必了解）」。
 - 仓库不包含任何 Zebra 专有二进制文件、设备序列号或 MAC 等真实数据；示例中的数值均为演示用。
 
 ## 免责声明
