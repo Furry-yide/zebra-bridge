@@ -48,16 +48,17 @@ function Normalize-SingleLine([string]$name, [string]$value) {
 }
 
 function Get-LicenseSigningText($fields) {
+    # Parenthesize each concatenation so PowerShell does not treat `,` and `+` as separate array elements.
     $lines = @(
         "zebra-bridge-license-v1",
-        "version=" + [string]$fields["version"],
-        "product=" + [string]$fields["product"],
-        "licenseId=" + [string]$fields["licenseId"],
-        "customer=" + [string]$fields["customer"],
-        "email=" + [string]$fields["email"],
-        "machineCode=" + [string]$fields["machineCode"],
-        "issuedAt=" + [string]$fields["issuedAt"],
-        "expiresAt=" + [string]$fields["expiresAt"]
+        ("version=" + [string]$fields["version"]),
+        ("product=" + [string]$fields["product"]),
+        ("licenseId=" + [string]$fields["licenseId"]),
+        ("customer=" + [string]$fields["customer"]),
+        ("email=" + [string]$fields["email"]),
+        ("machineCode=" + [string]$fields["machineCode"]),
+        ("issuedAt=" + [string]$fields["issuedAt"]),
+        ("expiresAt=" + [string]$fields["expiresAt"])
     )
     return ($lines -join "`n")
 }

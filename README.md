@@ -586,10 +586,28 @@ console.log(info.serialNumber, info.pairingCode);
 - `-Customer` / `-Email` 会显示在网页授权信息里；`-LicenseId` 可自定义编号（默认随机 12 位）。
 - 把生成的 `license.json` 发给客户，让客户在网页「导入许可证」即可；也可以直接把文件放到客户项目目录下命名为 `license.json`。
 
+#### macOS / Linux 使用 `license-tool.sh` 签发
+
+Mac 上不需要安装 PowerShell，直接用仓库里的 shell 脚本（依赖系统自带 `sh`、`perl`、`openssl`）即可签发，默认读取同一个私钥 `~/.zebra-bridge-license/private-key.xml`：
+
+```sh
+./license-tool.sh \
+  -MachineCode "ZB-1A2B-3C4D-5E6F-7081" \
+  -Customer "客户名称" \
+  -Email "customer@example.com" \
+  -ExpiresAt 2027-12-31 \
+  -OutputPath "./issued/license.json"
+```
+
+- 也支持 `--machine-code`、`--customer` 等长参数；`--help` 可查看全部说明。
+- 省略 `-ExpiresAt` 表示永久授权；省略 `-OutputPath` 时输出到当前目录 `license.json`。
+- `license-tool.sh` 与 `license-tool.ps1` 使用完全相同的签名文本和 RSA-SHA256 格式，签出的许可证可直接被 `server.ps1` 验证。
+- 脚本仅用于签发，不提供 `keygen`；生成/更换密钥请继续使用 `license-tool.ps1`，并且不要把 `license-tool.sh`、`license-tool.ps1` 或私钥发给客户。
+
 ### 分发建议
 
 1. 分发前删除项目目录下的 `license.json`、`print-config.json`，确认不包含 `.zebra-bridge-license` 或任何私钥文件。
-2. 不要把 `license-tool.ps1` 和私钥交给客户；客户端只需要 `server.ps1`、`index.html`、`start.bat` 等运行文件（以及公钥已内嵌的 `server.ps1`）。
+2. 不要把 `license-tool.ps1`、`license-tool.sh` 和私钥交给客户；客户端只需要 `server.ps1`、`index.html`、`triple.html`、`start.bat` 等运行文件（以及公钥已内嵌的 `server.ps1`）。
 3. 每次给客户签发绑定其机器码的许可证；如果客户换机或倒卖，旧许可证在别的机器上无法通过机器码校验，过期后也无法使用。
 
 ### 安全边界（请务必了解）
@@ -681,7 +699,7 @@ console.log(info.serialNumber, info.pairingCode);
 机器码由 Windows `MachineGuid`、主板/系统 UUID、系统盘卷序列号等派生；换电脑、重装系统或更换硬件后机器码会变化，需要重新把新机器码发给提供方签发新许可证。把旧的 `license.json` 复制到另一台电脑不会生效。
 
 **Q：如何给客户签发许可证？私钥放哪里？**
-在你自己电脑的项目目录运行 `.\license-tool.ps1 -Action keygen` 生成密钥（公钥自动写入 `server.ps1`，私钥默认保存在 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），再用 `.\license-tool.ps1 -Action issue -MachineCode "ZB-..." -Customer "客户名" -ExpiresAt 2027-12-31 -OutputPath .\issued\license.json` 签发。私钥不要提交、不要随软件分发；分发前删除项目里的 `license.json` 和 `license-tool.ps1`。详见「离线授权与签发」。
+在你自己电脑的项目目录运行 `.\license-tool.ps1 -Action keygen` 生成密钥（公钥自动写入 `server.ps1`，私钥默认保存在 `%USERPROFILE%\.zebra-bridge-license\private-key.xml`），再用 `.\license-tool.ps1 -Action issue -MachineCode "ZB-..." -Customer "客户名" -ExpiresAt 2027-12-31 -OutputPath .\issued\license.json` 签发；macOS/Linux 上可直接用 `./license-tool.sh -MachineCode "ZB-..." ...` 签发（与 PowerShell 版本共用同一私钥）。私钥不要提交、不要随软件分发；分发前删除项目里的 `license.json`、`license-tool.ps1` 和 `license-tool.sh`。详见「离线授权与签发」。
 
 **Q：离线许可证能完全防止别人倒卖软件吗？**
 不能完全防止。它能防止直接把软件目录复制到别的电脑使用（机器码不匹配），并要求许可证签名有效、未过期；但本工具是明文 PowerShell + HTML，懂技术的人仍可直接修改脚本删除验签逻辑或替换公钥。若需要更强保护，应把关键校验放到服务端/云函数，或对程序打包混淆。详见「安全边界」。
@@ -697,6 +715,7 @@ zebra-bridge/
 ├── index.html           # 单板网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 授权许可 + 打印设置/确认）
 ├── triple.html          # 三联批量打印网页 UI（3 槽位依次换板读取 + 单标签打印 3 个配对码 + 三联模板/字段配置）
 ├── license-tool.ps1     # 供应方离线签发许可证工具（keygen / issue；客户端分发时可删除）
+├── license-tool.sh      # macOS / Linux 签发脚本（sh + perl + openssl，仅 issue；客户端分发时可删除）
 ├── license.json         # 本机许可证（导入后生成，已忽略，不提交）
 ├── labels/              # 上传的 .btw 模板目录（运行后自动创建，可自行放置模板）
 ├── print-config.json    # 本地打印设置（首次保存后生成，已忽略，不提交）

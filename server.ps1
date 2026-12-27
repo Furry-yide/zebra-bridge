@@ -515,17 +515,39 @@ function Get-LicenseProperty($obj, [string]$name) {
 }
 
 function Get-LicenseSigningText($data) {
+    # Parenthesize each concatenation so PowerShell does not treat `,` and `+` as separate array elements.
     $lines = @(
         "zebra-bridge-license-v1",
-        "version=" + (Get-LicenseProperty $data 'version'),
-        "product=" + (Get-LicenseProperty $data 'product'),
-        "licenseId=" + (Get-LicenseProperty $data 'licenseId'),
-        "customer=" + (Get-LicenseProperty $data 'customer'),
-        "email=" + (Get-LicenseProperty $data 'email'),
-        "machineCode=" + (Get-LicenseProperty $data 'machineCode'),
-        "issuedAt=" + (Get-LicenseProperty $data 'issuedAt'),
-        "expiresAt=" + (Get-LicenseProperty $data 'expiresAt')
+        ("version=" + (Get-LicenseProperty $data 'version')),
+        ("product=" + (Get-LicenseProperty $data 'product')),
+        ("licenseId=" + (Get-LicenseProperty $data 'licenseId')),
+        ("customer=" + (Get-LicenseProperty $data 'customer')),
+        ("email=" + (Get-LicenseProperty $data 'email')),
+        ("machineCode=" + (Get-LicenseProperty $data 'machineCode')),
+        ("issuedAt=" + (Get-LicenseProperty $data 'issuedAt')),
+        ("expiresAt=" + (Get-LicenseProperty $data 'expiresAt'))
     )
+    return ($lines -join "`n")
+}
+
+function Get-LicenseLegacySigningText($data) {
+    # Compatibility for licenses issued before the PowerShell array-concatenation fix
+    # (previously each "key=value" was split into separate "key=" and "value" lines).
+    $lines = @("zebra-bridge-license-v1")
+    $pairs = @(
+        @('version', (Get-LicenseProperty $data 'version')),
+        @('product', (Get-LicenseProperty $data 'product')),
+        @('licenseId', (Get-LicenseProperty $data 'licenseId')),
+        @('customer', (Get-LicenseProperty $data 'customer')),
+        @('email', (Get-LicenseProperty $data 'email')),
+        @('machineCode', (Get-LicenseProperty $data 'machineCode')),
+        @('issuedAt', (Get-LicenseProperty $data 'issuedAt')),
+        @('expiresAt', (Get-LicenseProperty $data 'expiresAt'))
+    )
+    foreach ($pair in $pairs) {
+        $lines += ([string]$pair[0] + "=")
+        $lines += [string]$pair[1]
+    }
     return ($lines -join "`n")
 }
 
@@ -636,6 +658,10 @@ function Test-LicenseData($data, [string]$expectedMachineCode = "") {
             $sha = [System.Security.Cryptography.SHA256]::Create()
             try {
                 $sigOk = [bool]$rsa.VerifyData($payload, $sha, $sigBytes)
+                if (-not $sigOk) {
+                    $legacyPayload = [System.Text.Encoding]::UTF8.GetBytes((Get-LicenseLegacySigningText $data))
+                    $sigOk = [bool]$rsa.VerifyData($legacyPayload, $sha, $sigBytes)
+                }
             } finally {
                 $sha.Dispose()
             }
