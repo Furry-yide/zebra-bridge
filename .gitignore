@@ -5,6 +5,9 @@ sdk/*.exe
 sdk/setup.log
 sdk/End_User_License_Agreement.txt
 
+# Local runtime config (print settings / uploaded templates are machine-specific)
+print-config.json
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

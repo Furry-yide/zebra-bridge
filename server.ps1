@@ -20,6 +20,24 @@ $ATTR_SERIAL      = "534"   # RSM attribute: serial number
 $ATTR_BT_MAC      = "541"   # RSM attribute: Bluetooth MAC
 $APP_HANDLE       = 0       # 0 works with this SDK build; non-zero handles can make Open() return status 100
 
+# Printing (BarTender automation via BTXML). Settings are edited in the web UI and persisted here.
+$PRINT_SETTINGS_PATH   = Join-Path $PSScriptRoot "print-config.json"
+$DEFAULT_LABEL_TEMPLATE = Join-Path $PSScriptRoot "labels\pairing.btw"
+$PRINT_TIMEOUT_SEC     = 20
+$PRINT_TEMPLATE_MAX_BYTES = 52428800
+$BARTENDER_CANDIDATES = @(
+    "C:\Program Files\Seagull\BarTender Suite\bartend.exe",
+    "C:\Program Files (x86)\Seagull\BarTender Suite\bartend.exe",
+    "C:\Program Files\Seagull\BarTender 2025\bartend.exe",
+    "C:\Program Files\Seagull\BarTender 2024\bartend.exe",
+    "C:\Program Files\Seagull\BarTender 2022\bartend.exe",
+    "C:\Program Files\Seagull\BarTender 2021\bartend.exe",
+    "C:\Program Files\Seagull\BarTender 2019\bartend.exe",
+    "C:\Program Files (x86)\Seagull\BarTender 2022\bartend.exe",
+    "C:\Program Files (x86)\Seagull\BarTender 2021\bartend.exe",
+    "C:\Program Files (x86)\Seagull\BarTender 2019\bartend.exe"
+)
+
 # Fallback paths for Interop.CoreScanner.dll (only needed if the COM ProgID is not registered)
 $SDK_CANDIDATES = @(
     "C:\Program Files\Zebra Technologies\Barcode Scanners\Common\Interop.CoreScanner.dll",
@@ -41,6 +59,10 @@ $script:history       = New-Object System.Collections.ArrayList
 $script:currentInfo   = $null
 $script:previousInfo  = $null
 $script:lastChangeAt  = $null
+$script:printSettings = $null
+$script:printBusy     = $false
+$script:printedDevices = @{}
+$script:lastPrint     = $null
 
 # ==================== SDK connection ====================
 function New-CoreScannerCom {
@@ -250,7 +272,10 @@ function Build-HistoryEntryJson($h) {
     $scannerId  = Escape-Json ([string]$h.scannerId)
     $firstSeen  = Escape-Json ([string]$h.firstSeen)
     $lastSeen   = Escape-Json ([string]$h.lastSeen)
-    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","macColon":"' + $macColon + '","pairingCode":"' + $pairing + '","model":"' + $model + '","scannerId":"' + $scannerId + '","firstSeen":"' + $firstSeen + '","lastSeen":"' + $lastSeen + '"}'
+    $lastPrintedAt = Escape-Json ([string]$h.lastPrintedAt)
+    $printCount = 0
+    if ($h.printCount) { $printCount = [int]$h.printCount }
+    return '{"serialNumber":"' + $sn + '","macBytes":[' + $bytesCsv + '],"macHex":"' + $macHex + '","macColon":"' + $macColon + '","pairingCode":"' + $pairing + '","model":"' + $model + '","scannerId":"' + $scannerId + '","firstSeen":"' + $firstSeen + '","lastSeen":"' + $lastSeen + '","printCount":' + $printCount + ',"lastPrintedAt":"' + $lastPrintedAt + '"}'
 }
 
 function Build-Json($info) {
@@ -323,6 +348,8 @@ function Add-HistorySnapshot($snap) {
         scannerId    = $snap.scannerId
         firstSeen    = $snap.at
         lastSeen     = $snap.at
+        printCount   = 0
+        lastPrintedAt = ""
     }
     $script:history.Insert(0, $entry)
 }
@@ -361,7 +388,488 @@ function Clear-DeviceHistory {
     $script:history.Clear()
     $script:previousInfo = $null
     $script:lastChangeAt = $null
+    $script:printedDevices = @{}
+    $script:lastPrint = $null
     return $count
+}
+
+# ==================== Printing (BarTender BTXML) ====================
+function New-DefaultPrintSettings {
+    return @{
+        templatePath  = $DEFAULT_LABEL_TEMPLATE
+        printerName   = ""
+        bartenderPath = ""
+        serialField   = "SerialNumber"
+        pairingField  = "PairingCode"
+        bdAddrField   = "BD_ADDR"
+    }
+}
+
+function Load-PrintSettings {
+    $settings = New-DefaultPrintSettings
+    if (Test-Path -LiteralPath $PRINT_SETTINGS_PATH -PathType Leaf) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($PRINT_SETTINGS_PATH, [System.Text.Encoding]::UTF8)
+            if ($raw.Trim()) {
+                $data = $raw | ConvertFrom-Json
+                $names = @($data.PSObject.Properties.Name)
+                foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField')) {
+                    if ($names -contains $key) {
+                        $val = $data.$key
+                        if ($null -ne $val) { $settings[$key] = ([string]$val).Trim() }
+                    }
+                }
+            }
+        } catch {
+            Write-Warning "[Print] Failed to load print-config.json: $($_.Exception.Message)"
+        }
+    }
+    if (-not [string]$settings['serialField']) { $settings['serialField'] = "SerialNumber" }
+    if (-not [string]$settings['pairingField']) { $settings['pairingField'] = "PairingCode" }
+    if (-not [string]$settings['bdAddrField']) { $settings['bdAddrField'] = "BD_ADDR" }
+    $script:printSettings = $settings
+}
+
+function Save-PrintSettings {
+    $json = ($script:printSettings | ConvertTo-Json -Depth 4)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($PRINT_SETTINGS_PATH, $json, $utf8NoBom)
+}
+
+function Resolve-ProjectPath([string]$p) {
+    if (-not $p) { return "" }
+    $expanded = [Environment]::ExpandEnvironmentVariables(([string]$p).Trim().Trim('"'))
+    if ([System.IO.Path]::IsPathRooted($expanded)) {
+        return [System.IO.Path]::GetFullPath($expanded)
+    }
+    return [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $expanded))
+}
+
+function Get-BarTenderCandidates {
+    $seen = @{}
+    $result = New-Object System.Collections.ArrayList
+    $add = {
+        param([string]$p)
+        if (-not $p) { return }
+        $key = $p.ToLowerInvariant()
+        if (-not $seen.ContainsKey($key)) {
+            $seen[$key] = $true
+            [void]$result.Add($p)
+        }
+    }
+    foreach ($p in $BARTENDER_CANDIDATES) { & $add $p }
+    foreach ($root in @("C:\Program Files\Seagull", "C:\Program Files (x86)\Seagull")) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        try {
+            $direct = Join-Path $root "bartend.exe"
+            if (Test-Path -LiteralPath $direct -PathType Leaf) { & $add $direct }
+            foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                $cand = Join-Path $dir.FullName "bartend.exe"
+                if (Test-Path -LiteralPath $cand -PathType Leaf) { & $add $cand }
+            }
+        } catch { }
+    }
+    return @($result)
+}
+
+function Get-InstalledPrinters {
+    $list = @()
+    try {
+        $items = @(Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop)
+        foreach ($p in $items) {
+            $list += [pscustomobject]@{
+                name        = [string]$p.Name
+                default     = [bool]$p.Default
+                workOffline = [bool]$p.WorkOffline
+            }
+        }
+        return @($list)
+    } catch { }
+    try {
+        $items = @(Get-WmiObject -Class Win32_Printer -ErrorAction Stop)
+        foreach ($p in $items) {
+            $list += [pscustomobject]@{
+                name        = [string]$p.Name
+                default     = [bool]$p.Default
+                workOffline = [bool]$p.WorkOffline
+            }
+        }
+        return @($list)
+    } catch { }
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $defaultName = ""
+        try {
+            $ps = New-Object System.Drawing.Printing.PrinterSettings
+            $defaultName = [string]$ps.PrinterName
+        } catch { }
+        foreach ($name in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {
+            $list += [pscustomobject]@{
+                name        = [string]$name
+                default     = ([string]$name -eq $defaultName)
+                workOffline = $false
+            }
+        }
+    } catch { }
+    return @($list)
+}
+
+function Get-CompactMacHex([string]$macHex) {
+    $clean = (([string]$macHex) -replace '(?i)0x', '') -replace '[^0-9A-Fa-f]', ''
+    return $clean.ToUpperInvariant()
+}
+
+function Get-PrintOptionsObject {
+    $s = $script:printSettings
+    if (-not $s) {
+        $s = New-DefaultPrintSettings
+        $script:printSettings = $s
+    }
+    $printers = @(Get-InstalledPrinters)
+
+    $templateRaw = [string]$s['templatePath']
+    $templateResolved = ""
+    if ($templateRaw) {
+        try { $templateResolved = Resolve-ProjectPath $templateRaw } catch { $templateResolved = $templateRaw }
+    }
+    $templateExists = $false
+    if ($templateResolved -and (Test-Path -LiteralPath $templateResolved -PathType Leaf)) { $templateExists = $true }
+
+    $btConfigured = [string]$s['bartenderPath']
+    $btEffective = ""
+    if ($btConfigured) {
+        try { $btEffective = Resolve-ProjectPath $btConfigured } catch { $btEffective = $btConfigured }
+    } else {
+        foreach ($c in @(Get-BarTenderCandidates)) {
+            if (Test-Path -LiteralPath $c -PathType Leaf) { $btEffective = $c; break }
+        }
+    }
+    $btExists = $false
+    if ($btEffective -and (Test-Path -LiteralPath $btEffective -PathType Leaf)) { $btExists = $true }
+
+    $printerName  = [string]$s['printerName']
+    $serialField  = [string]$s['serialField']
+    $pairingField = [string]$s['pairingField']
+    $bdAddrField  = [string]$s['bdAddrField']
+
+    $errors = @()
+    if (-not $serialField)  { $errors += "序列号数据源名称不能为空" }
+    if (-not $pairingField) { $errors += "配对码数据源名称不能为空" }
+    if (-not $bdAddrField)  { $errors += "BD_ADDR 数据源名称不能为空" }
+    if (-not $templateRaw) {
+        $errors += "尚未配置标签模板文件"
+    } elseif (-not $templateExists) {
+        $errors += "模板文件不存在：$templateResolved"
+    }
+    if (-not $btExists) {
+        $errors += "未找到 BarTender 程序（bartend.exe），请配置路径或确认已安装"
+    }
+    if ($printerName) {
+        $found = $false
+        foreach ($p in $printers) {
+            if ([string]$p.name -eq $printerName) { $found = $true; break }
+        }
+        if (-not $found) { $errors += "未找到打印机：$printerName" }
+    }
+    $errorMsg = $null
+    if ($errors.Count -gt 0) { $errorMsg = ($errors -join '；') }
+
+    $settingsObj = [ordered]@{
+        templatePath           = $templateRaw
+        templateResolvedPath   = $templateResolved
+        templateExists         = $templateExists
+        printerName            = $printerName
+        bartenderPath          = $btConfigured
+        bartenderEffectivePath = $btEffective
+        bartenderExists        = $btExists
+        serialField            = $serialField
+        pairingField           = $pairingField
+        bdAddrField            = $bdAddrField
+    }
+    return [ordered]@{
+        settings            = $settingsObj
+        printers            = [object[]]$printers
+        bartenderCandidates = [object[]]@(Get-BarTenderCandidates)
+        ready               = ($errors.Count -eq 0)
+        error               = $errorMsg
+        lastPrint           = $script:lastPrint
+    }
+}
+
+function Build-PrintOptionsJson {
+    $opts = Get-PrintOptionsObject
+    return ($opts | ConvertTo-Json -Depth 8 -Compress)
+}
+
+function Update-PrintSettingsFromJson($data) {
+    if (-not $data) { throw "打印设置内容不能为空" }
+    $names = @($data.PSObject.Properties.Name)
+    foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField')) {
+        if ($names -contains $key) {
+            $val = $data.$key
+            if ($null -eq $val) { $val = "" }
+            $script:printSettings[$key] = ([string]$val).Trim()
+        }
+    }
+    $script:printSettings['templatePath'] = ([string]$script:printSettings['templatePath']).Trim().Trim('"')
+    $script:printSettings['bartenderPath'] = ([string]$script:printSettings['bartenderPath']).Trim().Trim('"')
+    if (-not [string]$script:printSettings['serialField'])  { throw "序列号数据源名称不能为空" }
+    if (-not [string]$script:printSettings['pairingField']) { throw "配对码数据源名称不能为空" }
+    if (-not [string]$script:printSettings['bdAddrField'])  { throw "BD_ADDR 数据源名称不能为空" }
+    Save-PrintSettings
+}
+
+function Import-PrintTemplateFile([string]$fileName, [byte[]]$bytes) {
+    $safe = [System.IO.Path]::GetFileName([string]$fileName)
+    if (-not $safe) { throw "模板文件名不能为空" }
+    if ($safe -notmatch '(?i)\.btw$') { throw "只支持 .btw 格式的 BarTender 模板文件" }
+    if (-not $bytes -or $bytes.Length -eq 0) { throw "模板文件内容为空" }
+    if ($bytes.Length -gt $PRINT_TEMPLATE_MAX_BYTES) { throw "模板文件过大（最大 50MB）" }
+    $labelsDir = Join-Path $PSScriptRoot "labels"
+    if (-not (Test-Path -LiteralPath $labelsDir -PathType Container)) {
+        [void](New-Item -ItemType Directory -Path $labelsDir -Force)
+    }
+    $target = Join-Path $labelsDir $safe
+    [System.IO.File]::WriteAllBytes($target, $bytes)
+    $script:printSettings['templatePath'] = (Join-Path "labels" $safe)
+    Save-PrintSettings
+    return $target
+}
+
+function Test-AllowedMutationOrigin($req) {
+    $origin = $req.Headers["Origin"]
+    if (-not $origin) { return $true }
+    $allowed = New-Object System.Collections.ArrayList
+    [void]$allowed.Add("http://127.0.0.1:$PORT")
+    [void]$allowed.Add("http://localhost:$PORT")
+    $hostHeader = $req.Headers["Host"]
+    if ($hostHeader) {
+        [void]$allowed.Add("http://$hostHeader")
+        [void]$allowed.Add("https://$hostHeader")
+    }
+    return ($allowed -contains $origin)
+}
+
+function Read-RequestBody($req) {
+    if (-not $req.HasEntityBody) { return "" }
+    $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+    try { return $reader.ReadToEnd() } finally { $reader.Close() }
+}
+
+function Escape-XmlText([string]$s) {
+    if ($null -eq $s) { return "" }
+    return [System.Security.SecurityElement]::Escape($s)
+}
+
+function ConvertTo-WindowsQuotedArgValue([string]$s) {
+    if ($null -eq $s) { $s = "" }
+    $escaped = $s -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Build-PrintBtxml([string]$templatePath, [string]$printerName, $fields) {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<?xml version="1.0" encoding="utf-8"?>')
+    [void]$sb.Append('<XMLScript Version="2.0"><Command Name="ZebraBridgePrint"><Print JobName="ZebraBridgePrint">')
+    [void]$sb.Append('<Format>' + (Escape-XmlText $templatePath) + '</Format>')
+    [void]$sb.Append('<PrintSetup><EnablePrompting>false</EnablePrompting>')
+    if ($printerName) {
+        [void]$sb.Append('<Printer>' + (Escape-XmlText $printerName) + '</Printer>')
+    }
+    [void]$sb.Append('</PrintSetup>')
+    foreach ($f in @($fields)) {
+        $fieldName = [string]$f['Name']
+        $fieldValue = [string]$f['Value']
+        [void]$sb.Append('<NamedSubString Name="' + (Escape-XmlText $fieldName) + '"><Value>' + (Escape-XmlText $fieldValue) + '</Value></NamedSubString>')
+    }
+    [void]$sb.Append('</Print></Command></XMLScript>')
+    return $sb.ToString()
+}
+
+function Invoke-BarTenderProcess([string]$exePath, [string]$xmlPath, [int]$timeoutSec) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exePath
+    $psi.Arguments = '/X /XMLScript=' + (ConvertTo-WindowsQuotedArgValue $xmlPath)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $parent = Split-Path -Parent $exePath
+    if ($parent) { $psi.WorkingDirectory = $parent }
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit([int]($timeoutSec * 1000))) {
+            try { $proc.Kill() } catch { }
+            throw "BarTender 打印超时（${timeoutSec} 秒）"
+        }
+        $proc.WaitForExit()
+        $stdout = ""
+        $stderr = ""
+        try { if ($outTask) { $stdout = $outTask.Result } } catch { }
+        try { if ($errTask) { $stderr = $errTask.Result } } catch { }
+        return @{
+            ExitCode = [int]$proc.ExitCode
+            StdOut   = [string]$stdout
+            StdErr   = [string]$stderr
+        }
+    } finally {
+        try { $proc.Dispose() } catch { }
+    }
+}
+
+function Invoke-PrintCurrentDevice($data) {
+    if ($script:printBusy) {
+        return @{ status = 409; ok = $false; code = "BUSY"; error = "正在打印中，请稍候再试" }
+    }
+    $cur = $script:currentInfo
+    if (-not $cur) {
+        return @{ status = 409; ok = $false; code = "NO_DEVICE"; error = "尚未读取到当前主板信息，请先连接扫描器并获取数据" }
+    }
+    $serial  = [string]$cur.serialNumber
+    $pairing = [string]$cur.pairingCode
+    $bdAddr  = Get-CompactMacHex ([string]$cur.macHex)
+    if (-not $serial) {
+        return @{ status = 400; ok = $false; code = "NO_SERIAL"; error = "当前主板缺少序列号" }
+    }
+    if ($pairing -notmatch '^\^3B[0-9A-F]{12}$') {
+        return @{ status = 400; ok = $false; code = "BAD_PAIRING"; error = "当前配对码无效（应为 ^3B + 12 位十六进制）" }
+    }
+    if ($bdAddr -notmatch '^[0-9A-F]{12}$') {
+        return @{ status = 400; ok = $false; code = "BAD_MAC"; error = "当前蓝牙 MAC 无效" }
+    }
+
+    $reprint = $false
+    if ($data) {
+        $names = @($data.PSObject.Properties.Name)
+        if ($names -contains 'serialNumber' -and [string]$data.serialNumber -and ([string]$data.serialNumber -ne $serial)) {
+            return @{ status = 409; ok = $false; code = "DEVICE_CHANGED"; error = "当前主板序列号已变化，请重新确认后再打印" }
+        }
+        if ($names -contains 'pairingCode' -and [string]$data.pairingCode -and ([string]$data.pairingCode -ne $pairing)) {
+            return @{ status = 409; ok = $false; code = "DEVICE_CHANGED"; error = "当前配对码已变化，请重新确认后再打印" }
+        }
+        if ($names -contains 'macHex' -and [string]$data.macHex) {
+            $clientMac = Get-CompactMacHex ([string]$data.macHex)
+            if ($clientMac -ne $bdAddr) {
+                return @{ status = 409; ok = $false; code = "DEVICE_CHANGED"; error = "当前蓝牙 MAC 已变化，请重新确认后再打印" }
+            }
+        }
+        if ($names -contains 'reprint') { $reprint = [bool]$data.reprint }
+    }
+
+    $deviceKey = $serial + "|" + [string]$cur.macHex
+    if ($script:printedDevices.ContainsKey($deviceKey) -and -not $reprint) {
+        $prev = $script:printedDevices[$deviceKey]
+        return @{
+            status = 409; ok = $false; code = "ALREADY_PRINTED"
+            error = "该主板在本次会话中已打印过 $([int]$prev['count']) 次，请确认后重新打印"
+            serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr
+            count = [int]$prev['count']; printedAt = [string]$prev['lastPrintedAt']
+        }
+    }
+
+    $opts = Get-PrintOptionsObject
+    if (-not $opts['ready']) {
+        return @{ status = 400; ok = $false; code = "NOT_READY"; error = [string]$opts['error'] }
+    }
+    $settings = $opts['settings']
+    $templatePath = [string]$settings['templateResolvedPath']
+    $bartenderExe = [string]$settings['bartenderEffectivePath']
+    $printerName  = [string]$settings['printerName']
+    $serialField  = [string]$settings['serialField']
+    $pairingField = [string]$settings['pairingField']
+    $bdAddrField  = [string]$settings['bdAddrField']
+
+    $fields = @(
+        @{ Name = $serialField;  Value = $serial },
+        @{ Name = $pairingField; Value = $pairing },
+        @{ Name = $bdAddrField;  Value = $bdAddr }
+    )
+    $btxml = Build-PrintBtxml $templatePath $printerName $fields
+    $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("zebra-bridge-" + [Guid]::NewGuid().ToString("N") + ".btxml")
+    $script:printBusy = $true
+    try {
+        [System.IO.File]::WriteAllText($tmpFile, $btxml, (New-Object System.Text.UTF8Encoding($false)))
+        $run = Invoke-BarTenderProcess $bartenderExe $tmpFile $PRINT_TIMEOUT_SEC
+        if ($run.ExitCode -ne 0) {
+            $detail = ""
+            if ($run.StdErr) { $detail = $run.StdErr.Trim() }
+            if (-not $detail -and $run.StdOut) { $detail = $run.StdOut.Trim() }
+            if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+            $msg = "BarTender 返回错误码 $($run.ExitCode)"
+            if ($detail) { $msg = $msg + "：$detail" }
+            return @{
+                status = 500; ok = $false; code = "BARTENDER_FAILED"; error = $msg
+                exitCode = $run.ExitCode; serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr
+            }
+        }
+
+        $printedAt = (Get-Date).ToString("o")
+        $count = 1
+        if ($script:printedDevices.ContainsKey($deviceKey)) {
+            $count = [int]$script:printedDevices[$deviceKey]['count'] + 1
+        }
+        $printerLabel = $printerName
+        if (-not $printerLabel) { $printerLabel = "(模板默认打印机)" }
+        $script:printedDevices[$deviceKey] = @{
+            count = $count
+            lastPrintedAt = $printedAt
+            printer = $printerLabel
+            template = $templatePath
+        }
+        $script:lastPrint = [pscustomobject]@{
+            serialNumber = $serial
+            pairingCode  = $pairing
+            bdAddr       = $bdAddr
+            printer      = $printerLabel
+            template     = $templatePath
+            count        = $count
+            printedAt    = $printedAt
+        }
+        for ($i = 0; $i -lt $script:history.Count; $i++) {
+            $h = $script:history[$i]
+            if (([string]$h.serialNumber + "|" + [string]$h.macHex) -eq $deviceKey) {
+                $h.printCount = $count
+                $h.lastPrintedAt = $printedAt
+                break
+            }
+        }
+        return @{
+            status = 200; ok = $true
+            serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr
+            printer = $printerLabel; template = $templatePath
+            exitCode = $run.ExitCode; printedAt = $printedAt; count = $count
+        }
+    } catch {
+        return @{
+            status = 500; ok = $false; code = "PRINT_FAILED"; error = $_.Exception.Message
+            serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr
+        }
+    } finally {
+        $script:printBusy = $false
+        try { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue } catch { }
+    }
+}
+
+function Build-PrintResponseJson($r) {
+    $obj = [ordered]@{
+        ok           = [bool]$r['ok']
+        code         = $r['code']
+        error        = $r['error']
+        serialNumber = $r['serialNumber']
+        pairingCode  = $r['pairingCode']
+        bdAddr       = $r['bdAddr']
+        printer      = $r['printer']
+        template     = $r['template']
+        exitCode     = $r['exitCode']
+        printedAt    = $r['printedAt']
+        count        = $r['count']
+    }
+    return ($obj | ConvertTo-Json -Depth 4 -Compress)
 }
 
 # ==================== Query device info ====================
@@ -612,12 +1120,15 @@ try {
     Write-Warning "[SDK] /status and /deviceinfo will retry initialization automatically."
 }
 
+Load-PrintSettings
+
 Write-Host "========================================"
 Write-Host " Zebra bridge service started"
 Write-Host " Web UI:      http://127.0.0.1:$PORT/"
 Write-Host " Device API:  http://127.0.0.1:$PORT/deviceinfo"
 Write-Host " Status API:  http://127.0.0.1:$PORT/status"
 Write-Host " History API: http://127.0.0.1:$PORT/history"
+Write-Host " Print API:   http://127.0.0.1:$PORT/print"
 Write-Host " Press Ctrl+C to stop"
 Write-Host "========================================"
 
@@ -648,6 +1159,13 @@ try {
                 continue
             }
 
+            # Reject cross-origin mutations (print / settings / clear history) from arbitrary local web pages
+            if (($method -eq "POST" -or $method -eq "DELETE") -and -not (Test-AllowedMutationOrigin $req)) {
+                Send-Json $res 403 '{"ok":false,"error":"Origin not allowed"}'
+                $res.Close()
+                continue
+            }
+
             if (($path -eq "/" -or $path -eq "/index.html") -and $method -eq "GET") {
                 if (Test-Path -LiteralPath $indexPath) {
                     $buf = [System.IO.File]::ReadAllBytes($indexPath)
@@ -663,6 +1181,78 @@ try {
                 $cleared = Clear-DeviceHistory
                 Send-Json $res 200 ('{"ok":true,"cleared":' + $cleared + '}')
                 Write-Host "[HTTP] $method $path -> history cleared ($cleared device(s))"
+            } elseif ($path -eq "/print/settings" -and $method -eq "GET") {
+                try {
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 500 ('{"ok":false,"error":"' + $msg + '"}')
+                }
+            } elseif ($path -eq "/print/settings" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    Update-PrintSettingsFromJson $data
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /print/settings -> 200"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /print/settings -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/print/template" -and $method -eq "POST") {
+                try {
+                    $name = [string]$req.QueryString["name"]
+                    if (-not $name) { throw "缺少模板文件名参数 name" }
+                    $len = [long]$req.ContentLength64
+                    if ($len -le 0) { throw "模板文件内容为空" }
+                    if ($len -gt $PRINT_TEMPLATE_MAX_BYTES) { throw "模板文件过大（最大 50MB）" }
+                    $bytes = New-Object byte[] ([int]$len)
+                    $offset = 0
+                    while ($offset -lt $len) {
+                        $read = $req.InputStream.Read($bytes, $offset, [int]($len - $offset))
+                        if ($read -le 0) { break }
+                        $offset += $read
+                    }
+                    if ($offset -ne $len) { throw "模板文件上传不完整" }
+                    $target = Import-PrintTemplateFile $name $bytes
+                    $json = Build-PrintOptionsJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /print/template -> 200 (saved $target)"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /print/template -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/print" -and $method -eq "POST") {
+                $body = Read-RequestBody $req
+                $data = $null
+                $parseError = $null
+                if ($body.Trim()) {
+                    try { $data = $body | ConvertFrom-Json } catch { $parseError = "请求 JSON 格式错误" }
+                }
+                if ($parseError) {
+                    Send-Json $res 400 ('{"ok":false,"code":"BAD_JSON","error":"' + (Escape-Json $parseError) + '"}')
+                    Write-Host "[POST] /print -> 400 BAD_JSON"
+                } else {
+                    try {
+                        $r = Invoke-PrintCurrentDevice $data
+                        $json = Build-PrintResponseJson $r
+                        Send-Json $res ([int]$r['status']) $json
+                        if ($r['ok']) {
+                            Write-Host "[POST] /print -> 200 (SN=$($r['serialNumber']), printer=$($r['printer']), count=$($r['count']))"
+                        } else {
+                            Write-Host "[POST] /print -> $($r['status']) $($r['code']): $($r['error'])"
+                        }
+                    } catch {
+                        $msg = Escape-Json $_.Exception.Message
+                        Send-Json $res 500 ('{"ok":false,"code":"ERROR","error":"' + $msg + '"}')
+                        Write-Host "[POST] /print -> 500 $($_.Exception.Message)"
+                    }
+                }
             } elseif ($path -eq "/status" -and $method -eq "GET") {
                 try {
                     $st = Get-BridgeStatus

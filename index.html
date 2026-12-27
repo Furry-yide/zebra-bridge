@@ -71,6 +71,36 @@
   button.danger { color:#b91c1c; border-color:#fecaca; }
   button.danger:hover { background:#fef2f2; border-color:#fca5a5; }
 
+  /* 标签打印 */
+  .print-panel { background:#f8fafc; border:1.5px solid #e9eef3; border-radius:18px; padding:16px 18px; }
+  .print-status { display:flex; align-items:center; gap:8px; font-size:.84rem; color:#475569; margin-bottom:12px; flex-wrap:wrap; }
+  .print-preview { background:#fff; border:1px solid #dde5ef; border-radius:12px; padding:12px 14px; margin-bottom:4px; font-size:.84rem; line-height:1.7; }
+  .print-preview .pv-row { display:flex; gap:8px; flex-wrap:wrap; }
+  .print-preview .pv-k { color:#64748b; min-width:190px; font-weight:600; }
+  .print-preview .pv-v { font-family:'JetBrains Mono','Fira Code',monospace; color:#0f172a; font-weight:600; word-break:break-all; }
+  .print-preview .pv-empty { color:#94a3b8; font-style:italic; }
+  .print-result { font-size:.82rem; font-weight:600; align-self:center; }
+  .print-result.ok { color:#15803d; }
+  .print-result.err { color:#b91c1c; }
+  .print-settings { margin-top:14px; border-top:1px dashed #dbe3ee; padding-top:12px; }
+  .print-settings summary { cursor:pointer; font-weight:700; font-size:.86rem; color:#334155; user-select:none; }
+  .config-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; }
+  @media (max-width:640px){ .config-grid { grid-template-columns:1fr; } }
+  .config-grid .full { grid-column:1 / -1; }
+  .config-grid label { text-transform:none; letter-spacing:0; font-size:.78rem; margin-bottom:4px; }
+  .config-grid input[type=text], .config-grid select { padding:9px 12px; font-size:.86rem; }
+  select { width:100%; padding:12px 14px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:.95rem; border:1.5px solid #d1d9e8; border-radius:12px; color:#0b1e33; background:#fff; }
+  select:focus { outline:none; border-color:#3b82f6; box-shadow:0 0 0 4px rgba(59,130,246,.15); }
+  .hint { font-size:.74rem; color:#7b8a9e; margin-top:4px; line-height:1.5; }
+  .hint.warn { color:#b45309; }
+  .hint.ok { color:#15803d; }
+  .inline-row { display:flex; gap:8px; align-items:stretch; }
+  .inline-row input[type=text] { flex:1; min-width:0; }
+  .file-btn { display:inline-flex; align-items:center; justify-content:center; border:1.5px solid #cdd9e9; background:#fff; padding:0 14px; border-radius:12px; font-weight:600; font-size:.8rem; color:#1f3a5f; cursor:pointer; white-space:nowrap; margin:0; text-transform:none; letter-spacing:0; }
+  .file-btn:hover { background:#f0f4fe; border-color:#8bb4f0; }
+  .file-btn input { display:none; }
+  .print-server-note { font-size:.74rem; color:#9a3412; margin-top:10px; line-height:1.5; }
+
   .err { color:#b91c1c; background:#fee2e2; padding:8px 14px; border-radius:30px; font-size:.85rem; font-weight:500; display:inline-block; margin-top:8px; }
   .note { font-size:.78rem; color:#7b8a9e; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px; line-height:1.6; }
   .note b { color:#475569; }
@@ -148,6 +178,71 @@
     <canvas id="barcodeCanvas" width="10" height="10"></canvas>
   </div>
 
+  <div class="section-title">🖨️ 标签打印</div>
+  <div class="print-panel">
+    <div class="print-status">
+      <span class="dot" id="printDot"></span>
+      <span id="printReadyText">正在读取打印配置...</span>
+    </div>
+    <div class="print-preview" id="printPreview">
+      <div class="pv-empty">等待通过本地服务读取当前主板信息...</div>
+    </div>
+    <div class="row" style="margin:12px 0 0;">
+      <button class="primary" id="printBtn" disabled>🖨️ 确认并打印标签</button>
+      <span class="print-result" id="printResult"></span>
+    </div>
+    <details class="print-settings" id="printSettingsBox">
+      <summary>⚙️ 打印设置（模板文件 / 打印机 / 数据源）</summary>
+      <div class="config-grid">
+        <div class="full">
+          <label for="cfgBartenderPath">BarTender 程序路径（bartend.exe）</label>
+          <input type="text" id="cfgBartenderPath" placeholder="留空自动检测；例如 C:\Program Files\Seagull\BarTender 2022\bartend.exe">
+          <div class="hint" id="cfgBartenderHint"></div>
+        </div>
+        <div class="full">
+          <label for="cfgTemplatePath">标签模板文件（.btw）</label>
+          <div class="inline-row">
+            <input type="text" id="cfgTemplatePath" placeholder="绝对路径，或相对项目目录的路径，例如 labels\pairing.btw">
+            <label class="file-btn" for="cfgTemplateFile">📁 上传 .btw<input type="file" id="cfgTemplateFile" accept=".btw"></label>
+          </div>
+          <div class="hint" id="cfgTemplateHint"></div>
+        </div>
+        <div class="full">
+          <label for="cfgPrinterName">打印机设备</label>
+          <select id="cfgPrinterName"></select>
+          <div class="hint" id="cfgPrinterHint"></div>
+        </div>
+        <div>
+          <label for="cfgSerialField">序列号数据源名称</label>
+          <input type="text" id="cfgSerialField" placeholder="SerialNumber">
+        </div>
+        <div>
+          <label for="cfgPairingField">配对码（^3B...）数据源名称</label>
+          <input type="text" id="cfgPairingField" placeholder="PairingCode">
+        </div>
+        <div class="full">
+          <label for="cfgBdAddrField">BD_ADDR（无前缀 16 进制）数据源名称</label>
+          <input type="text" id="cfgBdAddrField" placeholder="BD_ADDR">
+        </div>
+      </div>
+      <div class="hint" style="margin-top:10px;">
+        模板里的动态字段必须先在 BarTender 中设置共享名（Share Name / 命名数据源），且名称与上面三个输入框一致，BTXML 的 <code>&lt;NamedSubString&gt;</code> 才会生效：<br>
+        · 配对码对象绑定 <code>PairingCode</code>（传入完整 <code>^3B94FB290425D3</code>，含 <code>^3B</code>）；<br>
+        · BD_ADDR 文本只绑定 <code>BD_ADDR</code>（传入 <code>94FB290425D3</code>，<code>BD_ADDR:</code> 前缀请在模板中做成固定文字）；<br>
+        · 序列号对象绑定 <code>SerialNumber</code>（传入完整序列号）。<br>
+        ⚠️ 提供的两份 STB3678 模板目前只有默认 Screen Data（没有设置共享名），且带有数据录入表单；直接打印前请按 README「模板配置」逐个设置共享名并移除/停用表单输入，否则会打印模板样本值或缺少动态内容。
+      </div>
+      <div class="row" style="margin:12px 0 0;">
+        <button class="primary small" id="savePrintSettingsBtn">💾 保存打印设置</button>
+        <button class="small" id="reloadPrintSettingsBtn">🔄 刷新打印机/状态</button>
+        <span class="print-result" id="printSettingsMsg"></span>
+      </div>
+      <div class="print-server-note">
+        提示：打印由本机 BarTender 执行，请通过 <code>http://127.0.0.1:8787/</code> 打开本页；直接双击打开 index.html 时浏览器会拒绝修改打印设置或打印请求。
+      </div>
+    </details>
+  </div>
+
   <div class="section-title">🕘 历史连接设备 <span class="count-badge" id="historyCount">0</span></div>
   <div class="history-toolbar">
     <span class="history-hint">记录本次服务运行期间成功读取过的设备；服务重启后自动清空，也可手动清除。</span>
@@ -165,6 +260,7 @@
     <code>{"serialNumber":"...","macBytes":[148,...],"macHex":"0x94 ...","pairingCode":"^3B..."}</code>。<br>
     页面每 1.5 秒轮询 <code>http://127.0.0.1:8787/status</code> 监听主板热插拔，检测到新主板后自动请求 <code>/deviceinfo</code>；主板变化时会提示并显示上一个版本的主板信息。<br>
     历史设备通过 <code>GET /history</code> 获取，点击“清除历史”会调用 <code>DELETE /history</code>；历史只保存在本地服务内存中，重启服务后自动清空。<br>
+    打印配置通过 <code>GET/POST /print/settings</code> 读写，模板上传使用 <code>POST /print/template</code>，确认打印调用 <code>POST /print</code>（服务端生成 BTXML 交给 BarTender 执行）。<br>
     底座若处于 USB HID 键盘模式，本地服务会自动通过 CoreScanner 将它切换为 SNAPI 模式（与 123Scan 打开时的行为一致），<b>无需打开 123Scan</b>。<br>
     <b>手动模式</b>：直接粘贴 SDK 读到的 RSM 541 字节，序列号可手填或留空。<br>
     <b>提示</b>：配对条码格式以你扫描器型号的官方文档或 123Scan 为准，本工具用于快速验证。
@@ -387,6 +483,366 @@
     connText.textContent = text;
   }
 
+  // ---------- 标签打印 ----------
+  let printOpts = null;          // GET /print/settings 返回的配置与就绪状态
+  let printBusy = false;
+  let currentDeviceInfo = null;  // 服务端当前主板快照（打印以服务端为准）
+
+  function compactMacFromInfo(d) {
+    if (!d) return '';
+    let hex = String(d.macHex || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+    if (!/^[0-9A-F]{12}$/.test(hex)) {
+      const m = String(d.pairingCode || '').match(/\^3B([0-9A-Fa-f]{12})/);
+      if (m) hex = m[1].toUpperCase();
+    }
+    if (!/^[0-9A-F]{12}$/.test(hex)) {
+      const colon = String(d.macColon || infoMacColon(d)).replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      if (/^[0-9A-F]{12}$/.test(colon)) hex = colon;
+    }
+    return /^[0-9A-F]{12}$/.test(hex) ? hex : '';
+  }
+
+  function currentPrintDevice() {
+    if (!currentDeviceInfo) return null;
+    const serial = String(currentDeviceInfo.serialNumber || '');
+    const bdAddr = compactMacFromInfo(currentDeviceInfo);
+    if (!serial || !/^[0-9A-F]{12}$/.test(bdAddr)) return null;
+    return { serialNumber: serial, bdAddr: bdAddr, pairingCode: '^3B' + bdAddr };
+  }
+
+  function printDeviceKey(d) {
+    if (!d) return '';
+    return (d.serialNumber || '') + '|' + (d.bdAddr || d.macHex || '');
+  }
+
+  function lastPrintMatchesCurrent() {
+    const dev = currentPrintDevice();
+    const lp = printOpts && printOpts.lastPrint;
+    if (!dev || !lp) return null;
+    if (String(lp.serialNumber || '') === dev.serialNumber && String(lp.bdAddr || '') === dev.bdAddr) return lp;
+    return null;
+  }
+
+  function renderPrintPreview() {
+    const box = $('printPreview');
+    box.innerHTML = '';
+    const dev = currentPrintDevice();
+    if (!dev) {
+      box.appendChild(makeEl('div', 'pv-empty', '等待通过本地服务读取当前主板信息，读取成功后自动填入打印内容...'));
+      return;
+    }
+    const s = (printOpts && printOpts.settings) || {};
+    const serialField = s.serialField || 'SerialNumber';
+    const pairingField = s.pairingField || 'PairingCode';
+    const bdAddrField = s.bdAddrField || 'BD_ADDR';
+    const rows = [
+      ['序列号 → ' + serialField, dev.serialNumber],
+      ['配对码（条码/二维码）→ ' + pairingField, dev.pairingCode],
+      ['BD_ADDR（无前缀 16 进制）→ ' + bdAddrField, dev.bdAddr]
+    ];
+    for (const [k, v] of rows) {
+      const row = makeEl('div', 'pv-row');
+      row.appendChild(makeEl('span', 'pv-k', k));
+      row.appendChild(makeEl('span', 'pv-v', v));
+      box.appendChild(row);
+    }
+  }
+
+  function updatePrintControls() {
+    const ready = !!(printOpts && printOpts.ready);
+    const dev = currentPrintDevice();
+    const dot = $('printDot');
+    const text = $('printReadyText');
+    if (!printOpts) {
+      dot.className = 'dot';
+      text.textContent = '正在读取打印配置...';
+    } else if (ready) {
+      dot.className = 'dot on';
+      const s = printOpts.settings || {};
+      const printer = s.printerName ? ('打印机：' + s.printerName) : '打印机：模板默认';
+      const tmpl = s.templateResolvedPath || s.templatePath || '';
+      text.textContent = '打印就绪 · ' + printer + ' · 模板：' + tmpl;
+    } else {
+      dot.className = 'dot err';
+      text.textContent = '打印未就绪：' + (printOpts.error || '请在下方完成打印设置');
+    }
+
+    const btn = $('printBtn');
+    const lp = lastPrintMatchesCurrent();
+    if (printBusy) {
+      btn.textContent = '⏳ 正在打印...';
+      btn.disabled = true;
+    } else {
+      btn.textContent = lp ? ('🖨️ 重新打印标签（已打印 ' + (lp.count || 1) + ' 次）') : '🖨️ 确认并打印标签';
+      btn.disabled = !(ready && dev);
+    }
+    renderPrintPreview();
+  }
+
+  function fillPrintSettingsForm(data) {
+    const s = (data && data.settings) || {};
+    $('cfgBartenderPath').value = s.bartenderPath || '';
+    $('cfgTemplatePath').value = s.templatePath || '';
+    $('cfgSerialField').value = s.serialField || 'SerialNumber';
+    $('cfgPairingField').value = s.pairingField || 'PairingCode';
+    $('cfgBdAddrField').value = s.bdAddrField || 'BD_ADDR';
+
+    const btHint = $('cfgBartenderHint');
+    if (s.bartenderExists) {
+      btHint.className = 'hint ok';
+      btHint.textContent = '已找到 BarTender：' + s.bartenderEffectivePath;
+    } else {
+      btHint.className = 'hint warn';
+      const cands = Array.isArray(data.bartenderCandidates) ? data.bartenderCandidates : [];
+      const extra = cands.length ? ('；常见路径：' + cands.slice(0, 3).join('、')) : '';
+      btHint.textContent = '未找到 bartend.exe，请填写实际安装路径' + extra;
+    }
+
+    const tmplHint = $('cfgTemplateHint');
+    if (s.templateExists) {
+      tmplHint.className = 'hint ok';
+      tmplHint.textContent = '模板文件存在：' + s.templateResolvedPath;
+    } else if (s.templatePath) {
+      tmplHint.className = 'hint warn';
+      tmplHint.textContent = '模板文件不存在：' + (s.templateResolvedPath || s.templatePath);
+    } else {
+      tmplHint.className = 'hint warn';
+      tmplHint.textContent = '尚未配置模板文件，可填写路径或上传 .btw 模板';
+    }
+
+    const sel = $('cfgPrinterName');
+    sel.innerHTML = '';
+    const optDefault = makeEl('option', '', '（使用模板保存的打印机 / 系统默认打印机）');
+    optDefault.value = '';
+    sel.appendChild(optDefault);
+    const printers = Array.isArray(data.printers) ? data.printers : [];
+    let found = !s.printerName;
+    for (const p of printers) {
+      const name = String(p.name || '');
+      if (!name) continue;
+      const tags = [];
+      if (p.default) tags.push('默认');
+      if (p.workOffline) tags.push('离线');
+      const opt = makeEl('option', '', name + (tags.length ? '（' + tags.join('，') + '）' : ''));
+      opt.value = name;
+      sel.appendChild(opt);
+      if (name === s.printerName) found = true;
+    }
+    if (s.printerName && !found) {
+      const opt = makeEl('option', '', s.printerName + '（当前系统未找到）');
+      opt.value = s.printerName;
+      sel.appendChild(opt);
+    }
+    sel.value = s.printerName || '';
+    const pHint = $('cfgPrinterHint');
+    pHint.className = printers.length ? 'hint' : 'hint warn';
+    pHint.textContent = printers.length
+      ? ('检测到 ' + printers.length + ' 台打印机/队列，可在下拉框中选择目标打印机')
+      : '未枚举到本机打印机，请确认 Windows Print Spooler 服务已启动';
+
+    if (data.lastPrint) {
+      const lp = data.lastPrint;
+      $('printResult').className = 'print-result ok';
+      $('printResult').textContent = '最近打印：' + (lp.serialNumber || '') + ' · ' + formatTime(lp.printedAt) + '（第 ' + (lp.count || 1) + ' 次）';
+    }
+  }
+
+  function setPrintSettingsMsg(text, ok) {
+    const el = $('printSettingsMsg');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+
+  function setPrintResult(text, ok) {
+    const el = $('printResult');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+
+  async function fetchPrintSettings(showMsg) {
+    try {
+      const res = await fetch(apiUrl('/print/settings'), { method: 'GET', cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      printOpts = data;
+      fillPrintSettingsForm(data);
+      updatePrintControls();
+      if (showMsg) setPrintSettingsMsg('已刷新打印配置', true);
+      return true;
+    } catch (e) {
+      printOpts = null;
+      updatePrintControls();
+      if (showMsg) setPrintSettingsMsg('读取打印配置失败：' + e.message, false);
+      return false;
+    }
+  }
+
+  $('savePrintSettingsBtn').addEventListener('click', async () => {
+    const btn = $('savePrintSettingsBtn');
+    btn.disabled = true;
+    setPrintSettingsMsg('正在保存...', true);
+    try {
+      const payload = {
+        bartenderPath: $('cfgBartenderPath').value.trim(),
+        templatePath: $('cfgTemplatePath').value.trim(),
+        printerName: $('cfgPrinterName').value,
+        serialField: $('cfgSerialField').value.trim(),
+        pairingField: $('cfgPairingField').value.trim(),
+        bdAddrField: $('cfgBdAddrField').value.trim()
+      };
+      const res = await fetch(apiUrl('/print/settings'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      printOpts = data;
+      fillPrintSettingsForm(data);
+      updatePrintControls();
+      setPrintSettingsMsg(data.ready ? '设置已保存' : '设置已保存，但仍未就绪：' + (data.error || ''), data.ready);
+    } catch (e) {
+      setPrintSettingsMsg('保存失败：' + e.message, false);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('reloadPrintSettingsBtn').addEventListener('click', async () => {
+    setPrintSettingsMsg('正在刷新...', true);
+    const ok = await fetchPrintSettings(true);
+    if (!ok) setPrintSettingsMsg('刷新失败，请确认本地服务已启动', false);
+  });
+
+  $('cfgTemplateFile').addEventListener('change', async (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (!/\.btw$/i.test(file.name)) {
+      setPrintSettingsMsg('只支持 .btw 格式的 BarTender 模板文件', false);
+      input.value = '';
+      return;
+    }
+    setPrintSettingsMsg('正在上传模板 ' + file.name + '...', true);
+    try {
+      const res = await fetch(apiUrl('/print/template?name=' + encodeURIComponent(file.name)), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      printOpts = data;
+      fillPrintSettingsForm(data);
+      updatePrintControls();
+      setPrintSettingsMsg('模板已上传并设为当前模板：' + file.name, true);
+    } catch (e) {
+      setPrintSettingsMsg('模板上传失败：' + e.message, false);
+    } finally {
+      input.value = '';
+    }
+  });
+
+  async function postPrint(reprint) {
+    const dev = currentPrintDevice();
+    if (!dev) return null;
+    const res = await fetch(apiUrl('/print'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serialNumber: dev.serialNumber,
+        pairingCode: dev.pairingCode,
+        macHex: dev.bdAddr,
+        reprint: !!reprint
+      })
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    return { res, data: data || {} };
+  }
+
+  $('printBtn').addEventListener('click', async () => {
+    if (printBusy) return;
+    const dev = currentPrintDevice();
+    if (!dev) return;
+    if (!printOpts || !printOpts.ready) {
+      setPrintResult('打印未就绪，请先完成打印设置', false);
+      return;
+    }
+    const s = printOpts.settings || {};
+    const lp = lastPrintMatchesCurrent();
+    let reprint = false;
+    if (lp) {
+      reprint = window.confirm(
+        '当前主板已打印过 ' + (lp.count || 1) + ' 次（最近 ' + formatTime(lp.printedAt) + '）。\n' +
+        '序列号：' + dev.serialNumber + '\n配对码：' + dev.pairingCode + '\nBD_ADDR：' + dev.bdAddr + '\n\n确定要重新打印一张吗？'
+      );
+      if (!reprint) return;
+    } else {
+      const printerLabel = s.printerName || '模板默认打印机';
+      const ok = window.confirm(
+        '确认打印标签？\n\n' +
+        '序列号：' + dev.serialNumber + '\n' +
+        '配对码：' + dev.pairingCode + '（写入 ' + s.pairingField + '）\n' +
+        'BD_ADDR：' + dev.bdAddr + '（写入 ' + s.bdAddrField + '）\n' +
+        '打印机：' + printerLabel + '\n' +
+        '模板：' + (s.templateResolvedPath || s.templatePath)
+      );
+      if (!ok) return;
+    }
+
+    printBusy = true;
+    updatePrintControls();
+    setPrintResult('正在调用 BarTender 打印，请稍候...', true);
+    try {
+      let { res, data } = await postPrint(reprint);
+      if (res.status === 409 && data.code === 'ALREADY_PRINTED') {
+        printBusy = false;
+        updatePrintControls();
+        const yes = window.confirm(
+          '服务端记录该主板已打印 ' + (data.count || 1) + ' 次' +
+          (data.printedAt ? '（最近 ' + formatTime(data.printedAt) + '）' : '') + '。\n确定要再打印一张吗？'
+        );
+        if (!yes) {
+          setPrintResult('已取消重新打印', false);
+          return;
+        }
+        printBusy = true;
+        updatePrintControls();
+        ({ res, data } = await postPrint(true));
+      }
+      if (res.ok && data.ok) {
+        if (printOpts) {
+          printOpts.lastPrint = {
+            serialNumber: data.serialNumber,
+            pairingCode: data.pairingCode,
+            bdAddr: data.bdAddr,
+            printer: data.printer,
+            template: data.template,
+            count: data.count,
+            printedAt: data.printedAt
+          };
+        }
+        setPrintResult('打印成功：' + data.serialNumber + '（第 ' + (data.count || 1) + ' 次，' + (data.printer || '') + '）', true);
+        refreshHistory();
+      } else {
+        const msg = data.error || ('打印失败（HTTP ' + res.status + '）');
+        setPrintResult('打印失败：' + msg, false);
+        if (data.code === 'DEVICE_CHANGED' || data.code === 'NO_DEVICE' || data.code === 'NOT_READY') {
+          fetchPrintSettings(false);
+        }
+        if (data.code === 'DEVICE_CHANGED') {
+          fetchDeviceInfo(false);
+        }
+      }
+    } catch (e) {
+      setPrintResult('打印请求失败：' + e.message, false);
+    } finally {
+      printBusy = false;
+      updatePrintControls();
+    }
+  });
+
   // ---------- 热插拔监听状态 ----------
   const POLL_MS = 1500;    // 检测主板是否插入/更换
   const RETRY_MS = 2000;   // 已检测到主板但尚未激活时，重试获取数据的间隔
@@ -504,8 +960,20 @@
         const e = new Error(msg); e.status = res.status; throw e;
       }
       const data = await res.json();
+      const prevKey = printDeviceKey(currentPrintDevice());
+      currentDeviceInfo = {
+        serialNumber: data.serialNumber || '',
+        macHex: data.macHex || '',
+        macBytes: data.macBytes,
+        macColon: data.macColon,
+        pairingCode: data.pairingCode || ''
+      };
       fillFromDeviceInfo(data);
       renderChangeBanner(data);
+      if (prevKey && printDeviceKey(currentPrintDevice()) !== prevKey) {
+        setPrintResult('', true);
+      }
+      updatePrintControls();
       errBox.style.display = 'none';
       currentDeviceKey = targetKey || scannerKey(lastActiveScanner) || currentDeviceKey;
       pendingKey = '';
@@ -609,6 +1077,7 @@
       const times = [];
       if (d.firstSeen) times.push('首次：' + formatTime(d.firstSeen));
       if (d.lastSeen) times.push('最近：' + formatTime(d.lastSeen));
+      if (d.printCount) times.push('已打印 ' + d.printCount + ' 次' + (d.lastPrintedAt ? '（最近 ' + formatTime(d.lastPrintedAt) + '）' : ''));
       if (times.length) main.appendChild(makeEl('div', 'history-time', times.join(' · ')));
 
       item.appendChild(main);
@@ -658,6 +1127,7 @@
       dismissedChangeId = '';
       lastHistoryCount = -1;
       await refreshHistory();
+      fetchPrintSettings(false);
     } catch (e) {
       errBox.textContent = '清除历史失败：' + e.message;
       errBox.style.display = 'inline-block';
@@ -767,8 +1237,10 @@
   // 页面加载时开始监听；之后每 1.5 秒检查一次主板状态
   window.addEventListener('load', () => {
     update();
+    updatePrintControls();
     setConn('', '正在连接本地服务...');
     refreshHistory();
+    fetchPrintSettings(false);
     checkStatus();
     setInterval(checkStatus, POLL_MS);
   });

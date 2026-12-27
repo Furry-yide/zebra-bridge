@@ -22,6 +22,7 @@ zebra-bridge 做的事：
 4. 内置网页 UI：自动/手动两种方式获取数据，实时转换出多种格式的 MAC、`^3B` 配对码，并渲染 Code 128 配对条码，支持一键复制。
 5. 每 1.5 秒轮询一次设备状态，**插入、拔出、更换主板后自动重新读取**，无需手动刷新；检测到主板变化时会提示，并展示上一个版本的主板信息。
 6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
+7. **自动标签打印**：在网页里配置 BarTender 模板（`.btw`，支持直接上传）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
 
 ```
 ┌─────────────┐   COM (ExecCommand)   ┌──────────────────┐   HTTP 127.0.0.1:8787   ┌───────────────┐
@@ -45,6 +46,7 @@ zebra-bridge 做的事：
 | 驱动 | **Zebra CoreScanner 驱动**（必需，提供 `CoreScanner` 服务和 COM 接口） |
 | 硬件 | Zebra 扫描器及底座（如 STB3678 / RSM 系列），USB 连接 |
 | 浏览器 | Chrome / Edge / Firefox 等现代浏览器（仅使用网页 UI 时需要） |
+| 标签打印（可选） | 本机安装 **BarTender**（Automation / Enterprise 版授权才支持命令行 / BTXML 自动化打印），并准备好绑定命名数据源的 `.btw` 模板 |
 
 > `server.ps1` 只使用了 .NET Framework 自带的 `System.Net.HttpListener` 和 COM 互操作，不需要安装 Python、Node.js 或其他运行时。
 
@@ -106,6 +108,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
  Device API:  http://127.0.0.1:8787/deviceinfo
  Status API:  http://127.0.0.1:8787/status
  History API: http://127.0.0.1:8787/history
+ Print API:   http://127.0.0.1:8787/print
  Press Ctrl+C to stop
 ========================================
 ```
@@ -146,12 +149,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    - 页面底部列出本次服务运行期间成功读取过的设备，包含序列号、型号、蓝牙 MAC、配对码、首次/最近读取时间，按最近读取排序。
    - 每条记录可点击 **「载入」** 填回上方输入区；**「🔄 刷新」** 手动刷新列表；**「🗑️ 清除历史」** 清空列表及当前会话的上一个主板记录。
    - 历史只保存在 `server.ps1` 进程内存中，**重启服务后自动清空**。
+6. **标签打印（BarTender）**
+   - 展开页面中的 **「⚙️ 打印设置」**，配置 BarTender 程序路径（留空会自动探测常见安装路径）、`.btw` 模板文件（可填路径或点「📁 上传 .btw」，上传后会保存到 `labels\` 目录）、打印机设备（下拉选择本机打印机 / 队列）以及三个命名数据源名称，然后点击「💾 保存打印设置」。
+   - 配置就绪且已读取到当前主板后，页面会预览将写入模板的内容：
+     - 序列号 → `SerialNumber` 数据源（可改名）
+     - `^3B` 配对码（如 `^3B94FB290425D3`）→ 条码 / 二维码数据源 `PairingCode`（可改名）
+     - 无前缀 12 位大写十六进制 MAC（如 `94FB290425D3`）→ `BD_ADDR` 数据源（模板里 `BD_ADDR:` 前缀文字直接写在文本对象中即可）
+   - 点击 **「🖨️ 确认并打印标签」**，二次确认后由 `server.ps1` 生成 BTXML 脚本并调用 `bartend.exe /X /XMLScript=...` 执行打印；打印成功或失败都会显示结果。
+   - **防重复打印**：同一主板（序列号 + MAC）在本次服务运行期间已打印过时，再次点击会提示已打印次数并要求确认「重新打印」，服务端也会用 `409 ALREADY_PRINTED` 强制兜底；当前主板与服务端快照不一致时返回 `409 DEVICE_CHANGED`。
+   - 打印设置保存在项目目录的 `print-config.json`（已加入 `.gitignore`，不会提交到仓库）；历史记录中会显示每台设备的打印次数和最近打印时间。
+   - **模板要求（重要）**：`.btw` 模板中需要有与设置同名的 **命名数据源 / 共享名（Named Data Source / Share Name）**，条码 / 文本对象再绑定这些数据源。仅把对象的数据源类型保持为默认的 `Screen Data` 不够；必须设置共享名，BTXML 里的 `<NamedSubString Name="...">` 才会覆盖模板样本值。配对码条码类型（Code 128 / QR 等）及可读字符请先在 BarTender 中确认，务必实际打印一张并用扫码器验证内容是否为 `^3B...`（本工具早期页面预览的 Code 128 使用了 FNC3 编码，模板中若使用普通 Code 128 / 二维码，请以实际扫码结果为准）。
+
+#### 模板配置（针对已提供的两份 STB3678 模板）
+
+经对 `STB3678上配对标.btw` 与 `STB3678底座标.btw` 的二进制结构解析，两份模板当前都**没有设置共享名**，也没有 `SerialNumber` / `PairingCode` / `BD_ADDR` 数据源，且包含数据录入表单（`副本 1`、`序列号 1` 等）。因此**不能直接配合当前三字段 BTXML 使用**，请先在 BarTender 中按下面步骤设置（BarTender 10.1 界面路径：双击对象 → 选中数据源 → **Data Source** 标签页 → 点击 Name 旁的修改图标 → 输入共享名/链接已有命名数据源；如使用旧版界面则在 **Advanced → Share/Name** 中设置）：
+
+| 模板 | 当前对象 / 样本值 | 需要设置 |
+| --- | --- | --- |
+| `STB3678上配对标.btw` | `条形码 1`：`^3BC81CFECA3093` | 数据源共享名设为 `PairingCode`，对象绑定该命名数据源；BTXML 传入完整 `^3B...` |
+| `STB3678上配对标.btw` | `文本 1`：`BD_ADDR:C81CFECA3093` | 文本改成固定文字 `BD_ADDR:` + 共享名为 `BD_ADDR` 的数据源（或拆成两个文本对象）；BTXML 只传 12 位 MAC，不含 `BD_ADDR:` |
+| `STB3678上配对标.btw` | （无序列号对象） | 仍建议创建共享名为 `SerialNumber` 的命名数据源（即使不绑定到可见对象），保证 BTXML 三个名字都能匹配；当前一次打印只使用“打印设置”中选定的一个模板 |
+| `STB3678底座标.btw` | `文本 11`、`条形码 3`：`22342523071224` | 两个对象都绑定同一个共享名 `SerialNumber` 的命名数据源 |
+| `STB3678底座标.btw` | `条形码 4`：`^3BC81CFE61F1B8` | 数据源共享名设为 `PairingCode`，BTXML 传入完整 `^3B...` |
+| `STB3678底座标.btw` | `文本 16`：`BD_ADDR:C81CFE61F1B8` | 改成固定文字 `BD_ADDR:` + 共享名 `BD_ADDR` 的数据源；BTXML 只传 12 位 MAC |
+
+其他注意事项：
+
+- 对象的数据源类型保持 `Screen Data` / 嵌入式数据即可，不要改成数据库字段或公式；设置共享名后，Template 的样本值会被 BTXML 的 `<NamedSubString>` 覆盖。
+- 两份模板的**数据录入表单**（底座标的 `副本 1`、`序列号 1` 等）在打印时可能弹窗阻塞。服务端 BTXML 已加入 `<EnablePrompting>false</EnablePrompting>` 禁用数据录入表单；仍建议在 BarTender 表单设计器中删除不需要的输入控件，或把副本/份数默认值确认为 `1`，并在实机打印前用 BarTender 预览确认。
+- 三个数据源名称必须与网页「打印设置」中的三个名称一致；本系统固定传入的值为：`SerialNumber` = 完整序列号，`PairingCode` = 完整 `^3B...` 配对码，`BD_ADDR` = 12 位大写十六进制 MAC（不含 `0x`、冒号、`BD_ADDR:` 前缀）。如需改模板里的共享名，只需同步修改网页设置即可。
 
 > 注意：配对条码格式以你所用扫描器型号的官方文档或 123Scan 生成的为准，本工具用于快速获取与验证；正式配对前建议用手机扫码或实际扫码器测试确认。
 
 ### 方式二：HTTP API
 
-服务监听在本机回环地址，主要接口为 `GET`（清除历史使用 `DELETE` / `POST`），返回 `application/json; charset=utf-8`，并带有宽松的 CORS 头（`Access-Control-Allow-Origin: *`，允许方法 `GET, POST, DELETE, OPTIONS`），可从任意本机页面或程序调用。
+服务监听在本机回环地址，主要接口为 `GET`（清除历史使用 `DELETE` / `POST`，打印设置与打印使用 `POST`），返回 `application/json; charset=utf-8`。`GET` 接口带有宽松的 CORS 头（`Access-Control-Allow-Origin: *`），方便本机脚本/页面读取；**写操作（`POST` / `DELETE`）会校验 `Origin`**，只允许 `http://127.0.0.1:8787`、`http://localhost:8787` 或同 `Host` 来源，避免任意本地网页偷偷触发打印或清空历史（无 `Origin` 头的 curl / 脚本调用不受限制）。
 
 #### `GET /deviceinfo` — 读取当前设备信息
 
@@ -265,7 +297,9 @@ console.log(info.serialNumber, info.pairingCode);
       "model": "STB3678",
       "scannerId": "1",
       "firstSeen": "2026-12-27T10:20:00.0000000+08:00",
-      "lastSeen": "2026-12-27T10:30:00.0000000+08:00"
+      "lastSeen": "2026-12-27T10:30:00.0000000+08:00",
+      "printCount": 1,
+      "lastPrintedAt": "2026-12-27T10:31:00.0000000+08:00"
     }
   ]
 }
@@ -279,7 +313,89 @@ console.log(info.serialNumber, info.pairingCode);
 { "ok": true, "cleared": 2 }
 ```
 
-> 历史只保存在 `server.ps1` 的内存中，**重启服务后自动清空**，不会写入磁盘。
+> 历史只保存在 `server.ps1` 的内存中，**重启服务后自动清空**，不会写入磁盘。清除历史会同时清空本次会话的打印计数与最近打印记录。
+
+#### `GET /print/settings` — 读取打印配置与就绪状态
+
+返回已保存的打印设置、模板/BarTender 路径检测结果、可用打印机列表以及打印就绪状态：
+
+```json
+{
+  "settings": {
+    "templatePath": "labels\\pairing.btw",
+    "templateResolvedPath": "C:\\zebra-bridge\\labels\\pairing.btw",
+    "templateExists": true,
+    "printerName": "Zebra ZT411",
+    "bartenderPath": "",
+    "bartenderEffectivePath": "C:\\Program Files\\Seagull\\BarTender 2022\\bartend.exe",
+    "bartenderExists": true,
+    "serialField": "SerialNumber",
+    "pairingField": "PairingCode",
+    "bdAddrField": "BD_ADDR"
+  },
+  "printers": [
+    { "name": "Zebra ZT411", "default": true, "workOffline": false }
+  ],
+  "bartenderCandidates": ["C:\\Program Files\\Seagull\\BarTender Suite\\bartend.exe"],
+  "ready": true,
+  "error": null,
+  "lastPrint": null
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `settings.bartenderPath` | 已保存的 BarTender 路径（留空表示自动探测），`bartenderEffectivePath` / `bartenderExists` 为实际探测结果 |
+| `settings.templatePath` | 已保存的模板路径（可为绝对路径，或相对项目目录的路径） |
+| `settings.templateResolvedPath` / `templateExists` | 解析后的模板路径及是否存在 |
+| `settings.printerName` | 选中的打印机名称；留空表示使用模板保存的打印机 / 系统默认 |
+| `settings.serialField` / `pairingField` / `bdAddrField` | 模板中的命名数据源名称 |
+| `printers` | 本机打印机 / 队列列表（`Win32_Printer`，失败时回退 `PrinterSettings`） |
+| `ready` / `error` | 是否满足打印条件，以及未就绪原因 |
+| `lastPrint` | 本次服务运行期间最近一次成功打印的信息 |
+
+#### `POST /print/settings` — 保存打印配置
+
+请求体为 JSON，可只传需要修改的字段（`templatePath`、`printerName`、`bartenderPath`、`serialField`、`pairingField`、`bdAddrField`）；三个数据源名称为空会被拒绝。保存成功返回与 `GET /print/settings` 相同结构，配置写入 `print-config.json`。
+
+#### `POST /print/template?name=xxx.btw` — 上传模板文件
+
+请求体为 `.btw` 文件原始字节（最大 50MB，仅允许 `.btw` 扩展名）。文件保存到项目 `labels\` 目录，并把 `templatePath` 设为 `labels\<文件名>`。上传成功后返回与 `GET /print/settings` 相同结构。网页上的「📁 上传 .btw」即调用此接口。
+
+#### `POST /print` — 确认打印当前主板标签
+
+请求体：
+
+```json
+{
+  "serialNumber": "7116000501003",
+  "pairingCode": "^3B94FB290425D3",
+  "macHex": "94FB290425D3",
+  "reprint": false
+}
+```
+
+服务端会校验请求中的序列号 / 配对码 / MAC 与**当前主板快照**一致，并使用服务端快照生成 BTXML（不信任客户端传入的打印内容）。成功时 `200`：
+
+```json
+{
+  "ok": true,
+  "code": null,
+  "error": null,
+  "serialNumber": "7116000501003",
+  "pairingCode": "^3B94FB290425D3",
+  "bdAddr": "94FB290425D3",
+  "printer": "Zebra ZT411",
+  "template": "C:\\zebra-bridge\\labels\\pairing.btw",
+  "exitCode": 0,
+  "printedAt": "2026-12-27T10:31:00.0000000+08:00",
+  "count": 1
+}
+```
+
+常见错误：`400 NOT_READY`（缺少模板 / BarTender / 打印机不可用）、`409 NO_DEVICE`（尚未读取到主板）、`409 DEVICE_CHANGED`（请求确认的主板与服务端当前快照不一致）、`409 ALREADY_PRINTED`（同一主板已打印过，需带 `"reprint": true` 重新打印）、`409 BUSY`（正在打印中）、`500 BARTENDER_FAILED` / `PRINT_FAILED`（BarTender 返回非 0 或启动失败/超时）。
+
+> 打印通过生成临时 BTXML 文件并执行 `bartend.exe /X /XMLScript="<临时文件>"` 完成，BTXML 内包含 `<Format>`、`<PrintSetup><EnablePrompting>false</EnablePrompting><Printer>` 和三个 `<NamedSubString>`。单次调用最长等待 20 秒（`$PRINT_TIMEOUT_SEC`），期间本地服务的其他请求会等待，前端已做防重复提交。需要 BarTender Automation 或 Enterprise 授权才支持命令行自动化；若模板条码编码与扫码结果不一致，请先在 BarTender 中调整模板。
 
 #### 其他
 
@@ -306,8 +422,14 @@ console.log(info.serialNumber, info.pairingCode);
 | `$ATTR_SERIAL` | `"534"` | RSM 属性：序列号 |
 | `$ATTR_BT_MAC` | `"541"` | RSM 属性：蓝牙 MAC |
 | `$APP_HANDLE` | `0` | CoreScanner `Open()` 的应用句柄；此 SDK 版本用 `0`，非零可能导致打开失败（状态码 100） |
+| `$PRINT_SETTINGS_PATH` | `print-config.json` | 打印设置持久化文件（运行时通过网页配置，一般无需手改） |
+| `$DEFAULT_LABEL_TEMPLATE` | `labels\pairing.btw` | 默认标签模板路径 |
+| `$PRINT_TIMEOUT_SEC` | `20` | 等待 BarTender 打印进程退出的最长秒数 |
+| `$PRINT_TEMPLATE_MAX_BYTES` | `52428800` | 上传模板大小上限（50MB） |
 
 如需修改端口，记得同时重启服务，网页 UI 通过同源地址访问接口，无需改 `index.html`。
+
+打印相关配置（模板路径、打印机、BarTender 路径、数据源名称）在网页「打印设置」中修改并保存在 `print-config.json`，无需编辑 `server.ps1`。
 
 ---
 
@@ -346,6 +468,15 @@ console.log(info.serialNumber, info.pairingCode);
 **Q：怎么判断主板换了？**
 每次成功读取时比较序列号（RSM 534）与蓝牙 MAC（RSM 541）：与上一次不同即视为主板变更，页面会弹出提示并展示上一个版本的序列号、MAC 和配对码，`/deviceinfo` 的 `changed` / `previous` 字段也会返回对应信息。清除历史会同时清除当前会话的上一个主板记录。
 
+**Q：打印设置显示「未找到 BarTender」或「模板文件不存在」？**
+网页的打印设置面板会显示探测到的路径和缺失项。请填写实际的 `bartend.exe` 路径（或确认已安装 BarTender），模板路径可用绝对路径，或上传 `.btw` 文件到 `labels\` 目录。另请确认浏览器是通过 `http://127.0.0.1:8787/` 打开页面（不是双击 `index.html`），否则浏览器会因同源策略被服务端拒绝。
+
+**Q：点击打印后没有标签出来 / 条码扫出来不对？**
+先看网页显示的打印结果和 `server.ps1` 窗口日志。BarTender 返回非 0、模板缺少同名命名数据源、打印机脱机、或授权不是 Automation/Enterprise 都会失败。模板条码类型（Code 128 / QR）与 `^3B` 前缀的编码方式需在 BarTender 中确认，务必先打印一张实际扫码验证。
+
+**Q：打印设置保存在哪里？**
+保存在项目目录的 `print-config.json`（已加入 `.gitignore`）。删除该文件或通过接口重新保存即可恢复默认配置；历史打印次数仅在本次服务内存中，重启后清空。
+
 ---
 
 ## 目录结构
@@ -354,7 +485,9 @@ console.log(info.serialNumber, info.pairingCode);
 zebra-bridge/
 ├── start.bat            # Windows 一键启动（检查驱动 → 启动服务 → 打开网页）
 ├── server.ps1           # HTTP 桥接服务（CoreScanner COM → JSON API）
-├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示）
+├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 打印设置/确认）
+├── labels/              # 上传的 .btw 模板目录（运行后自动创建，可自行放置模板）
+├── print-config.json    # 本地打印设置（首次保存后生成，已忽略，不提交）
 ├── sdk/
 │   ├── README.txt       # SDK 安装说明
 │   └── install-sdk.bat  # 静默安装脚本（需自行将官方安装包放入本目录）
@@ -368,7 +501,7 @@ zebra-bridge/
 ## 安全与隐私说明
 
 - 服务仅监听本机回环地址 `127.0.0.1` / `localhost`，不对局域网或公网开放，且不发送任何数据到外部网络。
-- 接口无鉴权，除清除历史（`DELETE /history`）外均为只读 `GET`；请勿将其直接暴露到不可信网络。
+- 接口无鉴权；写操作（删除历史、保存打印设置、上传模板、触发打印）会校验 `Origin` 只允许本机服务页面，但仍请勿将服务直接暴露到不可信网络。
 - 仓库不包含任何 Zebra 专有二进制文件、设备序列号或 MAC 等真实数据；示例中的数值均为演示用。
 
 ## 免责声明
