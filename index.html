@@ -220,17 +220,21 @@
           <label for="cfgPairingField">配对码（^3B...）数据源名称</label>
           <input type="text" id="cfgPairingField" placeholder="PairingCode">
         </div>
-        <div class="full">
-          <label for="cfgBdAddrField">BD_ADDR（无前缀 16 进制）数据源名称</label>
+        <div>
+          <label for="cfgBdAddrField">BD_ADDR 数据源名称</label>
           <input type="text" id="cfgBdAddrField" placeholder="BD_ADDR">
+        </div>
+        <div>
+          <label for="cfgBdAddrPrefix">BD_ADDR 值前缀（直接拼在 12 位 MAC 前）</label>
+          <input type="text" id="cfgBdAddrPrefix" placeholder="BD_ADDR:">
         </div>
       </div>
       <div class="hint" style="margin-top:10px;">
         模板里的动态字段必须先在 BarTender 中设置共享名（Share Name / 命名数据源），且名称与上面三个输入框一致，BTXML 的 <code>&lt;NamedSubString&gt;</code> 才会生效：<br>
         · 配对码对象绑定 <code>PairingCode</code>（传入完整 <code>^3B94FB290425D3</code>，含 <code>^3B</code>）；<br>
-        · BD_ADDR 文本只绑定 <code>BD_ADDR</code>（传入 <code>94FB290425D3</code>，<code>BD_ADDR:</code> 前缀请在模板中做成固定文字）；<br>
+        · BD_ADDR 文本绑定 <code>BD_ADDR</code>（默认直接传入 <code>BD_ADDR:94FB290425D3</code>，与现有模板样本格式一致，无需拆分或改模板文字；若模板里已单独写了固定前缀，把前缀留空即可）；<br>
         · 序列号对象绑定 <code>SerialNumber</code>（传入完整序列号）。<br>
-        ⚠️ 提供的两份 STB3678 模板目前只有默认 Screen Data（没有设置共享名），且带有数据录入表单；直接打印前请按 README「模板配置」逐个设置共享名并移除/停用表单输入，否则会打印模板样本值或缺少动态内容。
+        ⚠️ 提供的两份 STB3678 模板目前只有默认 Screen Data（没有设置共享名），且带有数据录入表单；直接打印前请按 README「模板配置」给现有对象设置共享名并停用表单输入，否则会打印模板样本值或缺少动态内容。
       </div>
       <div class="row" style="margin:12px 0 0;">
         <button class="primary small" id="savePrintSettingsBtn">💾 保存打印设置</button>
@@ -535,10 +539,11 @@
     const serialField = s.serialField || 'SerialNumber';
     const pairingField = s.pairingField || 'PairingCode';
     const bdAddrField = s.bdAddrField || 'BD_ADDR';
+    const bdAddrPrefix = (s.bdAddrPrefix !== undefined && s.bdAddrPrefix !== null) ? String(s.bdAddrPrefix) : 'BD_ADDR:';
     const rows = [
       ['序列号 → ' + serialField, dev.serialNumber],
       ['配对码（条码/二维码）→ ' + pairingField, dev.pairingCode],
-      ['BD_ADDR（无前缀 16 进制）→ ' + bdAddrField, dev.bdAddr]
+      ['BD_ADDR → ' + bdAddrField, bdAddrPrefix + dev.bdAddr]
     ];
     for (const [k, v] of rows) {
       const row = makeEl('div', 'pv-row');
@@ -586,6 +591,7 @@
     $('cfgSerialField').value = s.serialField || 'SerialNumber';
     $('cfgPairingField').value = s.pairingField || 'PairingCode';
     $('cfgBdAddrField').value = s.bdAddrField || 'BD_ADDR';
+    $('cfgBdAddrPrefix').value = (s.bdAddrPrefix !== undefined && s.bdAddrPrefix !== null) ? String(s.bdAddrPrefix) : 'BD_ADDR:';
 
     const btHint = $('cfgBartenderHint');
     if (s.bartenderExists) {
@@ -688,7 +694,8 @@
         printerName: $('cfgPrinterName').value,
         serialField: $('cfgSerialField').value.trim(),
         pairingField: $('cfgPairingField').value.trim(),
-        bdAddrField: $('cfgBdAddrField').value.trim()
+        bdAddrField: $('cfgBdAddrField').value.trim(),
+        bdAddrPrefix: $('cfgBdAddrPrefix').value
       };
       const res = await fetch(apiUrl('/print/settings'), {
         method: 'POST',
@@ -770,12 +777,14 @@
       return;
     }
     const s = printOpts.settings || {};
+    const bdAddrPrefix = (s.bdAddrPrefix !== undefined && s.bdAddrPrefix !== null) ? String(s.bdAddrPrefix) : 'BD_ADDR:';
+    const bdAddrValue = bdAddrPrefix + dev.bdAddr;
     const lp = lastPrintMatchesCurrent();
     let reprint = false;
     if (lp) {
       reprint = window.confirm(
         '当前主板已打印过 ' + (lp.count || 1) + ' 次（最近 ' + formatTime(lp.printedAt) + '）。\n' +
-        '序列号：' + dev.serialNumber + '\n配对码：' + dev.pairingCode + '\nBD_ADDR：' + dev.bdAddr + '\n\n确定要重新打印一张吗？'
+        '序列号：' + dev.serialNumber + '\n配对码：' + dev.pairingCode + '\nBD_ADDR：' + bdAddrValue + '\n\n确定要重新打印一张吗？'
       );
       if (!reprint) return;
     } else {
@@ -784,7 +793,7 @@
         '确认打印标签？\n\n' +
         '序列号：' + dev.serialNumber + '\n' +
         '配对码：' + dev.pairingCode + '（写入 ' + s.pairingField + '）\n' +
-        'BD_ADDR：' + dev.bdAddr + '（写入 ' + s.bdAddrField + '）\n' +
+        'BD_ADDR：' + bdAddrValue + '（写入 ' + s.bdAddrField + '）\n' +
         '打印机：' + printerLabel + '\n' +
         '模板：' + (s.templateResolvedPath || s.templatePath)
       );

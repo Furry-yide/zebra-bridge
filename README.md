@@ -154,7 +154,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    - 配置就绪且已读取到当前主板后，页面会预览将写入模板的内容：
      - 序列号 → `SerialNumber` 数据源（可改名）
      - `^3B` 配对码（如 `^3B94FB290425D3`）→ 条码 / 二维码数据源 `PairingCode`（可改名）
-     - 无前缀 12 位大写十六进制 MAC（如 `94FB290425D3`）→ `BD_ADDR` 数据源（模板里 `BD_ADDR:` 前缀文字直接写在文本对象中即可）
+     - `BD_ADDR:` + 12 位大写十六进制 MAC（如 `BD_ADDR:94FB290425D3`）→ `BD_ADDR` 数据源（前缀在「打印设置 → BD_ADDR 值前缀」中配置，默认 `BD_ADDR:`，直接与现在模板里的单文本内容格式一致；若模板已单独写死前缀，把前缀留空即可）
    - 点击 **「🖨️ 确认并打印标签」**，二次确认后由 `server.ps1` 生成 BTXML 脚本并调用 `bartend.exe /X /XMLScript=...` 执行打印；打印成功或失败都会显示结果。
    - **防重复打印**：同一主板（序列号 + MAC）在本次服务运行期间已打印过时，再次点击会提示已打印次数并要求确认「重新打印」，服务端也会用 `409 ALREADY_PRINTED` 强制兜底；当前主板与服务端快照不一致时返回 `409 DEVICE_CHANGED`。
    - 打印设置保存在项目目录的 `print-config.json`（已加入 `.gitignore`，不会提交到仓库）；历史记录中会显示每台设备的打印次数和最近打印时间。
@@ -167,17 +167,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 | 模板 | 当前对象 / 样本值 | 需要设置 |
 | --- | --- | --- |
 | `STB3678上配对标.btw` | `条形码 1`：`^3BC81CFECA3093` | 数据源共享名设为 `PairingCode`，对象绑定该命名数据源；BTXML 传入完整 `^3B...` |
-| `STB3678上配对标.btw` | `文本 1`：`BD_ADDR:C81CFECA3093` | 文本改成固定文字 `BD_ADDR:` + 共享名为 `BD_ADDR` 的数据源（或拆成两个文本对象）；BTXML 只传 12 位 MAC，不含 `BD_ADDR:` |
+| `STB3678上配对标.btw` | `文本 1`：`BD_ADDR:C81CFECA3093` | 保持文字内容和外观不变，只把该对象数据源的共享名设为 `BD_ADDR`；程序默认传入完整 `BD_ADDR:C81CFECA3093` 格式，无需拆分前缀 |
 | `STB3678上配对标.btw` | （无序列号对象） | 仍建议创建共享名为 `SerialNumber` 的命名数据源（即使不绑定到可见对象），保证 BTXML 三个名字都能匹配；当前一次打印只使用“打印设置”中选定的一个模板 |
 | `STB3678底座标.btw` | `文本 11`、`条形码 3`：`22342523071224` | 两个对象都绑定同一个共享名 `SerialNumber` 的命名数据源 |
 | `STB3678底座标.btw` | `条形码 4`：`^3BC81CFE61F1B8` | 数据源共享名设为 `PairingCode`，BTXML 传入完整 `^3B...` |
-| `STB3678底座标.btw` | `文本 16`：`BD_ADDR:C81CFE61F1B8` | 改成固定文字 `BD_ADDR:` + 共享名 `BD_ADDR` 的数据源；BTXML 只传 12 位 MAC |
+| `STB3678底座标.btw` | `文本 16`：`BD_ADDR:C81CFE61F1B8` | 保持文字内容和外观不变，只把该对象数据源的共享名设为 `BD_ADDR`；程序默认传入完整 `BD_ADDR:C81CFE61F1B8` 格式，无需拆分前缀 |
 
 其他注意事项：
 
 - 对象的数据源类型保持 `Screen Data` / 嵌入式数据即可，不要改成数据库字段或公式；设置共享名后，Template 的样本值会被 BTXML 的 `<NamedSubString>` 覆盖。
 - 两份模板的**数据录入表单**（底座标的 `副本 1`、`序列号 1` 等）在打印时可能弹窗阻塞。服务端 BTXML 已加入 `<EnablePrompting>false</EnablePrompting>` 禁用数据录入表单；仍建议在 BarTender 表单设计器中删除不需要的输入控件，或把副本/份数默认值确认为 `1`，并在实机打印前用 BarTender 预览确认。
-- 三个数据源名称必须与网页「打印设置」中的三个名称一致；本系统固定传入的值为：`SerialNumber` = 完整序列号，`PairingCode` = 完整 `^3B...` 配对码，`BD_ADDR` = 12 位大写十六进制 MAC（不含 `0x`、冒号、`BD_ADDR:` 前缀）。如需改模板里的共享名，只需同步修改网页设置即可。
+- 三个数据源名称必须与网页「打印设置」中的三个名称一致；本系统传入的值为：`SerialNumber` = 完整序列号，`PairingCode` = 完整 `^3B...` 配对码，`BD_ADDR` = `BD_ADDR:` 前缀 + 12 位大写十六进制 MAC（默认合成 `BD_ADDR:94FB290425D3`；前缀可在网页「打印设置」修改或留空）。如需改模板里的共享名，只需同步修改网页设置即可。
+- **关于“不改模板”**：BTXML 只能写入有共享名的命名数据源，这是 BarTender 的限制；如果模板一个共享名都不设置，程序无法把动态值写进去（只能打印模板样本值）。但不需要改动模板的文字、外观或拆分 `BD_ADDR:` 前缀，只需在 BarTender 里给现有几个数据源设置共享名。若模板完全不希望被改动，只能不走 BTXML，改为重新制作可直接绑定命名数据源的模板或改用其他打印方案。
 
 > 注意：配对条码格式以你所用扫描器型号的官方文档或 123Scan 生成的为准，本工具用于快速获取与验证；正式配对前建议用手机扫码或实际扫码器测试确认。
 
@@ -331,7 +332,8 @@ console.log(info.serialNumber, info.pairingCode);
     "bartenderExists": true,
     "serialField": "SerialNumber",
     "pairingField": "PairingCode",
-    "bdAddrField": "BD_ADDR"
+    "bdAddrField": "BD_ADDR",
+    "bdAddrPrefix": "BD_ADDR:"
   },
   "printers": [
     { "name": "Zebra ZT411", "default": true, "workOffline": false }
@@ -350,13 +352,14 @@ console.log(info.serialNumber, info.pairingCode);
 | `settings.templateResolvedPath` / `templateExists` | 解析后的模板路径及是否存在 |
 | `settings.printerName` | 选中的打印机名称；留空表示使用模板保存的打印机 / 系统默认 |
 | `settings.serialField` / `pairingField` / `bdAddrField` | 模板中的命名数据源名称 |
+| `settings.bdAddrPrefix` | 写入 `BD_ADDR` 数据源时拼在 12 位 MAC 前的前缀，默认 `BD_ADDR:`，可设为空字符串 |
 | `printers` | 本机打印机 / 队列列表（`Win32_Printer`，失败时回退 `PrinterSettings`） |
 | `ready` / `error` | 是否满足打印条件，以及未就绪原因 |
 | `lastPrint` | 本次服务运行期间最近一次成功打印的信息 |
 
 #### `POST /print/settings` — 保存打印配置
 
-请求体为 JSON，可只传需要修改的字段（`templatePath`、`printerName`、`bartenderPath`、`serialField`、`pairingField`、`bdAddrField`）；三个数据源名称为空会被拒绝。保存成功返回与 `GET /print/settings` 相同结构，配置写入 `print-config.json`。
+请求体为 JSON，可只传需要修改的字段（`templatePath`、`printerName`、`bartenderPath`、`serialField`、`pairingField`、`bdAddrField`、`bdAddrPrefix`）；三个数据源名称为空会被拒绝，`bdAddrPrefix` 可为空字符串。保存成功返回与 `GET /print/settings` 相同结构，配置写入 `print-config.json`。
 
 #### `POST /print/template?name=xxx.btw` — 上传模板文件
 
@@ -385,6 +388,7 @@ console.log(info.serialNumber, info.pairingCode);
   "serialNumber": "7116000501003",
   "pairingCode": "^3B94FB290425D3",
   "bdAddr": "94FB290425D3",
+  "bdAddrValue": "BD_ADDR:94FB290425D3",
   "printer": "Zebra ZT411",
   "template": "C:\\zebra-bridge\\labels\\pairing.btw",
   "exitCode": 0,

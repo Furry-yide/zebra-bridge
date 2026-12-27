@@ -402,6 +402,7 @@ function New-DefaultPrintSettings {
         serialField   = "SerialNumber"
         pairingField  = "PairingCode"
         bdAddrField   = "BD_ADDR"
+        bdAddrPrefix  = "BD_ADDR:"
     }
 }
 
@@ -413,7 +414,7 @@ function Load-PrintSettings {
             if ($raw.Trim()) {
                 $data = $raw | ConvertFrom-Json
                 $names = @($data.PSObject.Properties.Name)
-                foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField')) {
+                foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField','bdAddrPrefix')) {
                     if ($names -contains $key) {
                         $val = $data.$key
                         if ($null -ne $val) { $settings[$key] = ([string]$val).Trim() }
@@ -551,6 +552,7 @@ function Get-PrintOptionsObject {
     $serialField  = [string]$s['serialField']
     $pairingField = [string]$s['pairingField']
     $bdAddrField  = [string]$s['bdAddrField']
+    $bdAddrPrefix = [string]$s['bdAddrPrefix']
 
     $errors = @()
     if (-not $serialField)  { $errors += "序列号数据源名称不能为空" }
@@ -585,6 +587,7 @@ function Get-PrintOptionsObject {
         serialField            = $serialField
         pairingField           = $pairingField
         bdAddrField            = $bdAddrField
+        bdAddrPrefix           = $bdAddrPrefix
     }
     return [ordered]@{
         settings            = $settingsObj
@@ -603,19 +606,30 @@ function Build-PrintOptionsJson {
 
 function Update-PrintSettingsFromJson($data) {
     if (-not $data) { throw "打印设置内容不能为空" }
+    if (-not $script:printSettings) { $script:printSettings = New-DefaultPrintSettings }
+    # 先在副本上校验，避免非法请求把内存中的设置改坏
+    $candidate = @{}
+    foreach ($k in @($script:printSettings.Keys)) { $candidate[$k] = $script:printSettings[$k] }
     $names = @($data.PSObject.Properties.Name)
     foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField')) {
         if ($names -contains $key) {
             $val = $data.$key
             if ($null -eq $val) { $val = "" }
-            $script:printSettings[$key] = ([string]$val).Trim()
+            $candidate[$key] = ([string]$val).Trim()
         }
     }
-    $script:printSettings['templatePath'] = ([string]$script:printSettings['templatePath']).Trim().Trim('"')
-    $script:printSettings['bartenderPath'] = ([string]$script:printSettings['bartenderPath']).Trim().Trim('"')
-    if (-not [string]$script:printSettings['serialField'])  { throw "序列号数据源名称不能为空" }
-    if (-not [string]$script:printSettings['pairingField']) { throw "配对码数据源名称不能为空" }
-    if (-not [string]$script:printSettings['bdAddrField'])  { throw "BD_ADDR 数据源名称不能为空" }
+    if ($names -contains 'bdAddrPrefix') {
+        $val = $data.bdAddrPrefix
+        if ($null -eq $val) { $val = "" }
+        # 允许显式设为空字符串（模板中已有固定前缀时）；只有字段缺失才保留默认值
+        $candidate['bdAddrPrefix'] = [string]$val
+    }
+    $candidate['templatePath'] = ([string]$candidate['templatePath']).Trim().Trim('"')
+    $candidate['bartenderPath'] = ([string]$candidate['bartenderPath']).Trim().Trim('"')
+    if (-not [string]$candidate['serialField'])  { throw "序列号数据源名称不能为空" }
+    if (-not [string]$candidate['pairingField']) { throw "配对码数据源名称不能为空" }
+    if (-not [string]$candidate['bdAddrField'])  { throw "BD_ADDR 数据源名称不能为空" }
+    $script:printSettings = $candidate
     Save-PrintSettings
 }
 
@@ -783,11 +797,13 @@ function Invoke-PrintCurrentDevice($data) {
     $serialField  = [string]$settings['serialField']
     $pairingField = [string]$settings['pairingField']
     $bdAddrField  = [string]$settings['bdAddrField']
+    $bdAddrPrefix = [string]$settings['bdAddrPrefix']
+    $bdAddrValue  = $bdAddrPrefix + $bdAddr
 
     $fields = @(
         @{ Name = $serialField;  Value = $serial },
         @{ Name = $pairingField; Value = $pairing },
-        @{ Name = $bdAddrField;  Value = $bdAddr }
+        @{ Name = $bdAddrField;  Value = $bdAddrValue }
     )
     $btxml = Build-PrintBtxml $templatePath $printerName $fields
     $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("zebra-bridge-" + [Guid]::NewGuid().ToString("N") + ".btxml")
@@ -840,7 +856,7 @@ function Invoke-PrintCurrentDevice($data) {
         }
         return @{
             status = 200; ok = $true
-            serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr
+            serialNumber = $serial; pairingCode = $pairing; bdAddr = $bdAddr; bdAddrValue = $bdAddrValue
             printer = $printerLabel; template = $templatePath
             exitCode = $run.ExitCode; printedAt = $printedAt; count = $count
         }
@@ -863,6 +879,7 @@ function Build-PrintResponseJson($r) {
         serialNumber = $r['serialNumber']
         pairingCode  = $r['pairingCode']
         bdAddr       = $r['bdAddr']
+        bdAddrValue  = $r['bdAddrValue']
         printer      = $r['printer']
         template     = $r['template']
         exitCode     = $r['exitCode']
