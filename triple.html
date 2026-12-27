@@ -1,0 +1,1043 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zebra 三联配对码 · 3 块主板批量打印</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, 'Segoe UI', Roboto, sans-serif; }
+  body { background:#f5f7fb; margin:0; padding:20px; display:flex; justify-content:center; }
+  .card { background:#fff; border-radius:24px; box-shadow:0 20px 40px -12px rgba(0,0,0,.25); padding:26px 28px; width:100%; max-width:980px; }
+  h1 { font-size:1.5rem; margin:0 0 6px; color:#1e293b; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .mode-link { margin-left:auto; font-size:.8rem; font-weight:700; color:#1d4ed8; text-decoration:none; border:1.5px solid #bfdbfe; background:#eff6ff; border-radius:999px; padding:6px 12px; white-space:nowrap; }
+  .mode-link:hover { background:#dbeafe; }
+  .sub { color:#64748b; font-size:.88rem; margin-bottom:18px; border-left:4px solid #3b82f6; padding-left:14px; line-height:1.6; }
+  .sub b { color:#334155; }
+
+  .conn-bar { display:flex; align-items:center; gap:10px; background:#f8fafc; border:1.5px solid #e2e8f0; border-radius:16px; padding:12px 16px; margin-bottom:16px; flex-wrap:wrap; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#94a3b8; flex:none; }
+  .dot.on { background:#22c55e; box-shadow:0 0 0 4px rgba(34,197,94,.15); }
+  .dot.err { background:#ef4444; }
+  .conn-text { font-size:.86rem; color:#475569; flex:1 1 200px; line-height:1.5; }
+
+  label { font-weight:600; font-size:.8rem; color:#334155; display:block; margin-bottom:6px; }
+  input[type=text], textarea { width:100%; padding:11px 13px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:.92rem; border:1.5px solid #d1d9e8; border-radius:12px; color:#0b1e33; background:#fff; }
+  input[type=text]:focus, textarea:focus { outline:none; border-color:#3b82f6; box-shadow:0 0 0 4px rgba(59,130,246,.15); }
+  textarea { resize:vertical; }
+  select { width:100%; padding:10px 12px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:.88rem; border:1.5px solid #d1d9e8; border-radius:12px; color:#0b1e33; background:#fff; }
+  select:focus { outline:none; border-color:#3b82f6; box-shadow:0 0 0 4px rgba(59,130,246,.15); }
+
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:14px 0; }
+  button { border:1.5px solid #cdd9e9; background:#fff; padding:10px 18px; border-radius:40px; font-weight:600; font-size:.86rem; color:#1f3a5f; cursor:pointer; transition:.15s; }
+  button:hover { background:#f0f4fe; border-color:#8bb4f0; transform:translateY(-1px); }
+  button.primary { background:#1e2f4b; border-color:#1e2f4b; color:#fff; }
+  button.primary:hover { background:#15263b; }
+  button.small { padding:6px 13px; font-size:.78rem; }
+  button.danger { color:#b91c1c; border-color:#fecaca; }
+  button.danger:hover { background:#fef2f2; border-color:#fca5a5; }
+  button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+
+  .section-title { font-size:.95rem; font-weight:700; color:#1e293b; margin:22px 0 10px; padding-bottom:6px; border-bottom:2px solid #e2e8f0; display:flex; align-items:center; gap:8px; }
+
+  /* 离线授权许可 */
+  .license-panel { background:#f8fafc; border:1.5px solid #e2e8f0; border-radius:16px; padding:12px 16px; margin-bottom:18px; }
+  .license-panel.ok { background:#f0fdf4; border-color:#bbf7d0; }
+  .license-panel.invalid { background:#fef2f2; border-color:#fecaca; }
+  .license-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .license-head-left { display:flex; align-items:center; gap:10px; min-width:0; }
+  .license-icon { font-size:1.2rem; flex:none; }
+  .license-title { font-weight:700; font-size:.9rem; color:#1e293b; }
+  .license-sub { font-size:.76rem; color:#64748b; margin-top:2px; line-height:1.5; word-break:break-all; }
+  .license-panel.invalid .license-sub { color:#b91c1c; }
+  .license-badge { border-radius:999px; padding:3px 10px; font-size:.74rem; font-weight:700; background:#e2e8f0; color:#475569; white-space:nowrap; }
+  .license-badge.ok { background:#dcfce7; color:#166534; }
+  .license-badge.err { background:#fee2e2; color:#b91c1c; }
+  .license-machine { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; font-size:.8rem; color:#475569; }
+  .license-machine code { background:#fff; border:1px solid #dbe3ee; border-radius:8px; padding:4px 10px; font-family:'JetBrains Mono','Fira Code',monospace; font-size:.86rem; font-weight:700; color:#0f172a; letter-spacing:.5px; }
+  .license-details { margin-top:10px; border-top:1px dashed #dbe3ee; padding-top:8px; }
+  .license-details summary { cursor:pointer; font-weight:700; font-size:.8rem; color:#334155; user-select:none; }
+  .license-info { margin:8px 0; font-size:.78rem; line-height:1.7; color:#475569; }
+  .license-info .li-row { display:flex; gap:8px; flex-wrap:wrap; }
+  .license-info .li-k { color:#64748b; min-width:82px; font-weight:600; }
+  .license-info .li-v { color:#0f172a; word-break:break-all; }
+  .license-details textarea { margin-top:8px; font-size:.78rem; min-height:78px; }
+  .license-details .row { margin:8px 0 0; }
+  .license-details .file-btn { padding:6px 12px; font-size:.78rem; }
+
+  /* 三联主板槽位 */
+  .slots-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; }
+  @media (max-width:820px){ .slots-grid { grid-template-columns:1fr; } }
+  .slot-card { background:#f8fafc; border:1.5px solid #dbe3ee; border-radius:16px; padding:13px 14px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+  .slot-card.filled { background:#f0f9ff; border-color:#7dd3fc; }
+  .slot-card.next { border-style:dashed; border-color:#93c5fd; }
+  .slot-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .slot-title { font-weight:700; font-size:.88rem; color:#0f172a; }
+  .badge { background:#e2e8f0; color:#475569; border-radius:999px; padding:2px 9px; font-size:.7rem; font-weight:700; white-space:nowrap; }
+  .badge.ok { background:#dcfce7; color:#166534; }
+  .slot-target { font-size:.72rem; color:#64748b; word-break:break-all; }
+  .slot-target code { background:#fff; border:1px solid #dbe3ee; border-radius:6px; padding:1px 6px; font-family:'JetBrains Mono','Fira Code',monospace; color:#1d4ed8; font-weight:700; }
+  .slot-data { flex:1; font-size:.78rem; line-height:1.65; color:#475569; min-height:92px; }
+  .slot-data .sd-row { display:flex; gap:6px; flex-wrap:wrap; }
+  .slot-data .sd-k { color:#64748b; min-width:62px; }
+  .slot-data .sd-v { font-family:'JetBrains Mono','Fira Code',monospace; color:#0f172a; font-weight:700; word-break:break-all; }
+  .slot-empty { color:#94a3b8; font-style:italic; line-height:1.6; }
+  .slot-actions { display:flex; gap:6px; flex-wrap:wrap; }
+  .slot-actions button { padding:6px 10px; font-size:.76rem; }
+
+  .print-panel { background:#f8fafc; border:1.5px solid #e9eef3; border-radius:18px; padding:16px 18px; }
+  .print-status { display:flex; align-items:center; gap:8px; font-size:.84rem; color:#475569; margin-bottom:10px; flex-wrap:wrap; }
+  .print-preview { background:#fff; border:1px solid #dde5ef; border-radius:12px; padding:12px 14px; font-size:.84rem; line-height:1.7; }
+  .print-preview .pv-row { display:flex; gap:8px; flex-wrap:wrap; }
+  .print-preview .pv-k { color:#64748b; min-width:170px; font-weight:600; }
+  .print-preview .pv-v { font-family:'JetBrains Mono','Fira Code',monospace; color:#0f172a; font-weight:600; word-break:break-all; }
+  .print-preview .pv-empty { color:#94a3b8; font-style:italic; }
+  .print-result { font-size:.82rem; font-weight:600; align-self:center; }
+  .print-result.ok { color:#15803d; }
+  .print-result.err { color:#b91c1c; }
+  .print-settings { margin-top:14px; border-top:1px dashed #dbe3ee; padding-top:12px; }
+  .print-settings summary { cursor:pointer; font-weight:700; font-size:.86rem; color:#334155; user-select:none; }
+  .config-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin-top:12px; }
+  @media (max-width:720px){ .config-grid { grid-template-columns:1fr; } }
+  .config-grid .full { grid-column:1 / -1; }
+  .config-grid label { font-size:.76rem; text-transform:none; letter-spacing:0; margin-bottom:4px; }
+  .config-grid input[type=text] { padding:9px 11px; font-size:.84rem; }
+  .hint { font-size:.74rem; color:#7b8a9e; margin-top:4px; line-height:1.55; }
+  .hint.warn { color:#b45309; }
+  .hint.ok { color:#15803d; }
+  .inline-row { display:flex; gap:8px; align-items:stretch; }
+  .inline-row input[type=text] { flex:1; min-width:0; }
+  .file-btn { display:inline-flex; align-items:center; justify-content:center; border:1.5px solid #cdd9e9; background:#fff; padding:7px 12px; border-radius:12px; font-weight:600; font-size:.8rem; color:#1f3a5f; cursor:pointer; white-space:nowrap; margin:0; }
+  .file-btn:hover { background:#f0f4fe; border-color:#8bb4f0; }
+  .file-btn input { display:none; }
+  .file-btn.disabled { opacity:.5; pointer-events:none; }
+  .note { font-size:.78rem; color:#7b8a9e; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px; line-height:1.65; }
+  .note b { color:#475569; }
+  .note code { background:#eef2f6; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🧩 Zebra 三联配对码
+    <a class="mode-link" href="index.html">← 返回单板模式</a>
+  </h1>
+  <div class="sub">
+    同一个底座依次更换 <b>3 块主板</b>：每换一块主板点一次「读取当前主板」，分别存入 3 个槽位；全部读取后，把 <b>3 个配对码</b>写入同一张标签模板的 3 个配对码字段，<b>一次打印三联标签</b>。
+  </div>
+
+  <!-- 连接状态 -->
+  <div class="conn-bar">
+    <span class="dot" id="connDot"></span>
+    <span class="conn-text" id="connText">本地服务未连接</span>
+  </div>
+
+  <!-- 离线授权许可 -->
+  <div class="license-panel" id="licensePanel">
+    <div class="license-head">
+      <div class="license-head-left">
+        <span class="license-icon">🔑</span>
+        <div>
+          <div class="license-title" id="licenseTitle">正在读取授权信息...</div>
+          <div class="license-sub" id="licenseSub">请稍候</div>
+        </div>
+      </div>
+      <span class="license-badge" id="licenseBadge">检查中</span>
+    </div>
+    <div class="license-machine">
+      <span>本机机器码：</span>
+      <code id="licenseMachineCode">—</code>
+      <button class="small" id="copyMachineCode" type="button">复制</button>
+    </div>
+    <details class="license-details" id="licenseDetails">
+      <summary>查看授权信息 / 导入许可证</summary>
+      <div class="license-info" id="licenseInfo"></div>
+      <textarea id="licenseInput" rows="4" placeholder="粘贴 license.json 内容，或选择下方许可证文件..."></textarea>
+      <div class="row">
+        <label class="file-btn" for="licenseFile">📁 选择 license.json<input type="file" id="licenseFile" accept=".json,application/json"></label>
+        <button class="primary small" id="importLicenseBtn" type="button">导入许可证</button>
+        <span class="print-result" id="licenseMsg"></span>
+      </div>
+      <div class="hint">许可证绑定本机机器码，离线验签，无需联网。未授权时可读取主板和查看机器码，但无法保存打印设置或执行打印。</div>
+    </details>
+  </div>
+
+  <!-- 3 个主板槽位 -->
+  <div class="section-title">📥 主板识别（依次读取 3 块主板） <span class="badge" id="slotProgress">0 / 3</span></div>
+  <div class="row" style="margin-top:0;">
+    <button class="primary" id="captureNextBtn" type="button">📥 读取当前主板（填入下一空槽）</button>
+    <button class="danger" id="clearAllSlotsBtn" type="button">🧹 清空全部槽位</button>
+    <span class="print-result" id="captureMsg"></span>
+  </div>
+  <div class="slots-grid" id="slotsGrid"></div>
+
+  <!-- 三联标签打印 -->
+  <div class="section-title">🖨️ 三联标签打印（一张标签 · 3 个配对码）</div>
+  <div class="print-panel">
+    <div class="print-status">
+      <span class="dot" id="printDot"></span>
+      <span id="printReadyText">正在读取三联打印配置...</span>
+    </div>
+    <div class="print-preview" id="printPreview">
+      <div class="pv-empty">请先读取 3 块主板...</div>
+    </div>
+    <div class="row" style="margin:12px 0 0;">
+      <button class="primary" id="printTripleBtn" type="button" disabled>🖨️ 确认并打印三联标签</button>
+      <span class="print-result" id="printResult"></span>
+    </div>
+
+    <details class="print-settings" id="printSettingsBox">
+      <summary>⚙️ 三联打印设置（模板文件 / 打印机 / 3 个配对码字段名）</summary>
+      <div class="config-grid">
+        <div class="full">
+          <label for="cfgBartenderPath">BarTender 程序路径（与单板模式共用；留空自动检测）</label>
+          <input type="text" id="cfgBartenderPath" placeholder="例如 C:\Program Files\Seagull\BarTender 2022\bartend.exe">
+          <div class="hint" id="cfgBartenderHint"></div>
+        </div>
+        <div class="full">
+          <label for="cfgTripleTemplatePath">三联标签模板（.btw，模板内需包含 3 个配对码条码对象）· 可手动填写路径或上传</label>
+          <div class="inline-row">
+            <input type="text" id="cfgTripleTemplatePath" placeholder="绝对路径，或相对项目目录的路径，例如 labels\triple-pairing.btw">
+            <label class="file-btn" id="cfgTripleTemplateFileLabel" for="cfgTripleTemplateFile">📁 上传 .btw<input type="file" id="cfgTripleTemplateFile" accept=".btw"></label>
+          </div>
+          <div class="hint" id="cfgTripleTemplateHint"></div>
+          <div class="row" style="margin:8px 0 0;">
+            <span style="font-size:.76rem;font-weight:700;color:#475569;">历史模板快速选择：</span>
+            <select id="tripleTemplateSelect" style="flex:1 1 260px;width:auto;"></select>
+          </div>
+        </div>
+        <div class="full">
+          <label for="cfgPrinterName">打印机设备（与单板模式共用）</label>
+          <select id="cfgPrinterName"></select>
+          <div class="hint" id="cfgPrinterHint"></div>
+        </div>
+        <div>
+          <label for="cfgField1">槽位 1 配对码字段名</label>
+          <input type="text" id="cfgField1" placeholder="PairingCode1">
+        </div>
+        <div>
+          <label for="cfgField2">槽位 2 配对码字段名</label>
+          <input type="text" id="cfgField2" placeholder="PairingCode2">
+        </div>
+        <div>
+          <label for="cfgField3">槽位 3 配对码字段名</label>
+          <input type="text" id="cfgField3" placeholder="PairingCode3">
+        </div>
+      </div>
+      <div class="hint" style="margin-top:10px;">
+        三联模板中的 3 个条码/文本对象必须分别在 BarTender 中设置共享名（Share Name / 命名数据源），并与上面 3 个字段名完全一致（默认 <code>PairingCode1</code> / <code>PairingCode2</code> / <code>PairingCode3</code>）；BTXML 只会传入这 3 个配对码值（完整 <code>^3B...</code> 字符串）。模板中的数据录入表单也需要停用，否则可能打印模板样本值。
+      </div>
+      <div class="row" style="margin:12px 0 0;">
+        <button class="primary small" id="saveTripleSettingsBtn" type="button">💾 保存三联打印设置</button>
+        <button class="small" id="reloadTripleBtn" type="button">🔄 刷新模板/打印机/状态</button>
+        <span class="print-result" id="settingsMsg"></span>
+      </div>
+      <div class="note" style="margin-top:10px;">
+        提示：请通过 <code>http://127.0.0.1:8787/triple</code> 打开本页；直接双击打开 triple.html 时浏览器可能拒绝修改设置或打印。三联标签按槽位 1 → 2 → 3 的顺序写入模板。
+      </div>
+    </details>
+  </div>
+
+  <div class="note">
+    <b>工作流程</b>：插入第 1 块主板 → 点击「读取当前主板」（自动填入槽位 1）→ 换成第 2 块主板 → 再点击读取（填入槽位 2）→ 换第 3 块主板读取（填入槽位 3）→ 确认预览后点击「确认并打印三联标签」。<br>
+    服务端会保存当前 3 个槽位快照，打印时校验槽位未被改动；同一组 3 块主板在本次服务运行期间已打印过时会提示并要求确认重新打印。清空槽位只清空服务端当前三联槽位，不影响单板模式历史。<br>
+    底层仍使用 <code>GET /deviceinfo</code> 读取当前主板；三联相关接口为 <code>GET /triple/state</code>、<code>POST /triple/capture</code>、<code>POST /triple/slot/clear</code>、<code>POST /triple/settings</code>、<code>POST /triple/template</code>、<code>POST /triple/template/select</code>、<code>POST /triple/print</code>。
+  </div>
+</div>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const API_BASE = /^https?:$/i.test(location.protocol) ? location.origin : 'http://127.0.0.1:8787';
+  function apiUrl(path) { return API_BASE.replace(/\/$/, '') + path; }
+
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  function copyText(text, btn) {
+    if (!text || text === '—') return;
+    const done = () => {
+      const old = btn.textContent;
+      btn.textContent = '✓ 已复制';
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallback(text, done));
+    } else fallback(text, done);
+  }
+  function fallback(text, cb) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); cb(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  const connDot = $('connDot');
+  const connText = $('connText');
+  function setConn(state, text) {
+    connDot.className = 'dot' + (state ? ' ' + state : '');
+    connText.textContent = text;
+  }
+
+  // ---------- 离线授权 ----------
+  let licenseStatus = null;
+  let licenseUiReady = false;
+
+  function showLicenseMsg(text, ok) {
+    const el = $('licenseMsg');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+  function licenseStateLabel(st) {
+    if (!st) return { cls: 'license-badge', text: '检查中' };
+    if (st.valid) return { cls: 'license-badge ok', text: '已授权' };
+    if (st.code === 'EXPIRED') return { cls: 'license-badge err', text: '已过期' };
+    if (st.code === 'MACHINE_MISMATCH') return { cls: 'license-badge err', text: '机器码不匹配' };
+    if (st.code === 'INVALID_SIGNATURE') return { cls: 'license-badge err', text: '签名无效' };
+    return { cls: 'license-badge err', text: '未授权' };
+  }
+  function renderLicense() {
+    const panel = $('licensePanel');
+    const st = licenseStatus;
+    const badge = $('licenseBadge');
+    const title = $('licenseTitle');
+    const sub = $('licenseSub');
+    const mcEl = $('licenseMachineCode');
+    const info = $('licenseInfo');
+    if (!st) {
+      badge.className = 'license-badge';
+      badge.textContent = '检查中';
+      title.textContent = '正在读取授权信息...';
+      sub.textContent = '请稍候';
+      mcEl.textContent = '—';
+      updateControls();
+      return;
+    }
+    const label = licenseStateLabel(st);
+    badge.className = label.cls;
+    badge.textContent = label.text;
+    panel.className = 'license-panel ' + (st.valid ? 'ok' : 'invalid');
+    const machineCode = st.machineCode || st.expectedMachineCode || '—';
+    mcEl.textContent = machineCode;
+    if (st.valid) {
+      title.textContent = '软件已授权' + (st.customer ? ' · ' + st.customer : '');
+      sub.textContent = st.perpetual ? '永久授权，可正常使用打印功能' : ('授权有效期至 ' + (st.expiresAt || ''));
+    } else {
+      title.textContent = '软件未授权，打印功能已锁定';
+      sub.textContent = st.error || '请导入与本机机器码匹配的 license.json';
+    }
+    info.innerHTML = '';
+    const addRow = (k, v) => {
+      if (!v) return;
+      const row = makeEl('div', 'li-row');
+      row.appendChild(makeEl('span', 'li-k', k));
+      row.appendChild(makeEl('span', 'li-v', String(v)));
+      info.appendChild(row);
+    };
+    addRow('授权状态', st.valid ? '已授权' : (st.error || st.code || '未授权'));
+    addRow('当前机器码', machineCode);
+    addRow('许可证机器码', st.licenseMachineCode);
+    addRow('授权给', st.customer);
+    addRow('邮箱', st.email);
+    addRow('许可证编号', st.licenseId);
+    addRow('签发时间', st.issuedAt);
+    addRow('有效期', st.valid ? (st.perpetual ? '永久' : ('至 ' + (st.expiresAt || ''))) : st.expiresAt);
+    if (!licenseUiReady) {
+      $('licenseDetails').open = !st.valid;
+      licenseUiReady = true;
+    }
+    updateControls();
+  }
+  async function fetchLicense(showMsg) {
+    try {
+      const res = await fetch(apiUrl('/license'), { method: 'GET', cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      licenseStatus = data;
+      renderLicense();
+      if (showMsg) showLicenseMsg('授权状态已刷新', true);
+      return true;
+    } catch (e) {
+      if (showMsg) showLicenseMsg('读取授权信息失败：' + e.message, false);
+      updateControls();
+      return false;
+    }
+  }
+  async function importLicenseFromText(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      showLicenseMsg('请先粘贴许可证内容或选择 license.json 文件', false);
+      return;
+    }
+    const btn = $('importLicenseBtn');
+    btn.disabled = true;
+    showLicenseMsg('正在验证许可证...', true);
+    try {
+      const res = await fetch(apiUrl('/license'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: trimmed
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.valid) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+      licenseStatus = data;
+      licenseUiReady = true;
+      renderLicense();
+      showLicenseMsg('许可证导入成功' + (data.customer ? '：' + data.customer : ''), true);
+      $('licenseInput').value = '';
+      await fetchTriple(false, false);
+    } catch (e) {
+      showLicenseMsg('导入失败：' + e.message, false);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $('copyMachineCode').addEventListener('click', () => copyText($('licenseMachineCode').textContent, $('copyMachineCode')));
+  $('importLicenseBtn').addEventListener('click', () => importLicenseFromText($('licenseInput').value));
+  $('licenseFile').addEventListener('change', async (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      $('licenseInput').value = text;
+      await importLicenseFromText(text);
+    } catch (e) {
+      showLicenseMsg('读取许可证文件失败：' + e.message, false);
+    } finally {
+      input.value = '';
+    }
+  });
+
+  // ---------- 三联状态 ----------
+  const DEFAULT_FIELDS = ['PairingCode1', 'PairingCode2', 'PairingCode3'];
+  let tripleState = null;
+  let tripleFormDirty = false;
+  let captureBusy = false;
+  let printBusy = false;
+  let settingsBusy = false;
+
+  function isLicensed() { return !!(licenseStatus && licenseStatus.valid); }
+  function tripleSettings() { return (tripleState && tripleState.settings) || {}; }
+  function pairingFields() {
+    const arr = tripleSettings().pairingFields;
+    if (Array.isArray(arr) && arr.length === 3) return arr.map(x => String(x || ''));
+    return DEFAULT_FIELDS.slice();
+  }
+  function setCaptureMsg(text, ok) {
+    const el = $('captureMsg');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+  function setPrintResult(text, ok) {
+    const el = $('printResult');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+  function setSettingsMsg(text, ok) {
+    const el = $('settingsMsg');
+    el.className = 'print-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text || '';
+  }
+
+  function renderSlots() {
+    const grid = $('slotsGrid');
+    grid.innerHTML = '';
+    const slots = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots : [];
+    const fields = pairingFields();
+    const progress = (tripleState && tripleState.filledCount) || 0;
+    $('slotProgress').textContent = progress + ' / 3';
+    $('slotProgress').className = 'badge' + (progress === 3 ? ' ok' : '');
+    const firstEmpty = slots.findIndex(s => !s || !s.filled);
+    for (let i = 0; i < 3; i++) {
+      const s = slots[i] || {};
+      const filled = !!s.filled;
+      const card = makeEl('div', 'slot-card' + (filled ? ' filled' : '') + (!filled && i === firstEmpty ? ' next' : ''));
+      const head = makeEl('div', 'slot-head');
+      head.appendChild(makeEl('span', 'slot-title', '主板槽位 ' + (i + 1)));
+      head.appendChild(makeEl('span', 'badge' + (filled ? ' ok' : ''), filled ? '已读取' : '待读取'));
+      card.appendChild(head);
+      const target = makeEl('div', 'slot-target');
+      target.appendChild(document.createTextNode('写入模板字段：'));
+      target.appendChild(makeEl('code', '', fields[i] || DEFAULT_FIELDS[i]));
+      card.appendChild(target);
+
+      const data = makeEl('div', 'slot-data');
+      if (filled) {
+        const rows = [
+          ['序列号', s.serialNumber || '—'],
+          ['蓝牙 MAC', s.macColon || s.macHex || '—'],
+          ['配对码', s.pairingCode || '—']
+        ];
+        if (s.capturedAt) rows.push(['读取时间', formatTime(s.capturedAt)]);
+        for (const [k, v] of rows) {
+          const row = makeEl('div', 'sd-row');
+          row.appendChild(makeEl('span', 'sd-k', k));
+          row.appendChild(makeEl('span', 'sd-v', v));
+          data.appendChild(row);
+        }
+      } else {
+        data.appendChild(makeEl('div', 'slot-empty', '插入第 ' + (i + 1) + ' 块主板后点击下方按钮读取'));
+      }
+      card.appendChild(data);
+
+      const actions = makeEl('div', 'slot-actions');
+      const readBtn = makeEl('button', 'small primary', captureBusy ? '⏳ 读取中...' : '📥 读取到此槽');
+      readBtn.type = 'button';
+      readBtn.disabled = captureBusy;
+      readBtn.addEventListener('click', () => captureSlot(i + 1));
+      actions.appendChild(readBtn);
+      const clearBtn = makeEl('button', 'small danger', '清空');
+      clearBtn.type = 'button';
+      clearBtn.disabled = captureBusy || !filled;
+      clearBtn.addEventListener('click', () => clearSlot(i + 1));
+      actions.appendChild(clearBtn);
+      card.appendChild(actions);
+      grid.appendChild(card);
+    }
+  }
+
+  function renderPreview() {
+    const box = $('printPreview');
+    box.innerHTML = '';
+    const slots = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots : [];
+    const filled = slots.filter(s => s && s.filled).length;
+    if (filled < 3) {
+      box.appendChild(makeEl('div', 'pv-empty', '已读取 ' + filled + ' / 3 块主板，全部读取后显示三联标签预览...'));
+      return;
+    }
+    const fields = pairingFields();
+    for (let i = 0; i < 3; i++) {
+      const row = makeEl('div', 'pv-row');
+      row.appendChild(makeEl('span', 'pv-k', '槽位 ' + (i + 1) + ' → ' + (fields[i] || DEFAULT_FIELDS[i])));
+      row.appendChild(makeEl('span', 'pv-v', slots[i].pairingCode || ''));
+      box.appendChild(row);
+      const sub = makeEl('div', 'pv-row');
+      sub.appendChild(makeEl('span', 'pv-k', '序列号 / MAC'));
+      sub.appendChild(makeEl('span', 'pv-v', (slots[i].serialNumber || '') + ' / ' + (slots[i].bdAddr || '')));
+      box.appendChild(sub);
+    }
+  }
+
+  function updateControls() {
+    const licensed = isLicensed();
+    const complete = !!(tripleState && tripleState.complete);
+    const ready = !!(tripleState && tripleState.ready);
+    const filled = (tripleState && tripleState.filledCount) || 0;
+
+    const capBtn = $('captureNextBtn');
+    capBtn.disabled = captureBusy || !tripleState || complete;
+    capBtn.textContent = captureBusy ? '⏳ 正在读取当前主板...' : '📥 读取当前主板（填入下一空槽）';
+    capBtn.title = complete ? '3 个槽位已满，请先清空或使用槽位内的「读取到此槽」覆盖' : '';
+    $('clearAllSlotsBtn').disabled = captureBusy || !tripleState || filled === 0;
+
+    const dot = $('printDot');
+    const text = $('printReadyText');
+    if (!licenseStatus) {
+      dot.className = 'dot';
+      text.textContent = '正在检查授权...';
+    } else if (!licensed) {
+      dot.className = 'dot err';
+      text.textContent = '打印未授权：' + (licenseStatus.error || '请先导入许可证');
+    } else if (!tripleState) {
+      dot.className = 'dot';
+      text.textContent = '正在读取三联打印配置...';
+    } else if (!ready) {
+      dot.className = 'dot err';
+      text.textContent = '三联打印未就绪：' + (tripleState.error || '请在下方完成三联打印设置');
+    } else if (!complete) {
+      dot.className = 'dot';
+      text.textContent = '三联打印就绪 · 还需读取 ' + (3 - filled) + ' 块主板';
+    } else {
+      dot.className = 'dot on';
+      const s = tripleSettings();
+      const printer = s.printerName ? ('打印机：' + s.printerName) : '打印机：模板默认';
+      const tmpl = s.templateResolvedPath || s.templatePath || '';
+      const tmplLabel = s.templateAlias ? (s.templateAlias + '（' + tmpl + '）') : tmpl;
+      const lp = tripleState.lastPrint;
+      const reprintNote = lp ? (' · 最近打印 ' + formatTime(lp.printedAt)) : '';
+      text.textContent = '三联打印就绪 · ' + printer + ' · 模板：' + tmplLabel + reprintNote;
+    }
+
+    const pBtn = $('printTripleBtn');
+    if (printBusy) {
+      pBtn.textContent = '⏳ 正在打印三联标签...';
+      pBtn.disabled = true;
+    } else {
+      pBtn.textContent = '🖨️ 确认并打印三联标签';
+      pBtn.disabled = !(licensed && ready && complete);
+    }
+    pBtn.title = !licensed ? '请先导入有效许可证' : (!complete ? '请先读取 3 块主板' : (!ready ? (tripleState.error || '打印设置未就绪') : ''));
+
+    $('saveTripleSettingsBtn').disabled = !licensed || settingsBusy;
+    $('cfgTripleTemplateFile').disabled = !licensed || settingsBusy;
+    $('cfgTripleTemplateFileLabel').className = 'file-btn' + (!licensed || settingsBusy ? ' disabled' : '');
+    const tmplSel = $('tripleTemplateSelect');
+    tmplSel.disabled = !licensed || settingsBusy;
+    renderPreview();
+  }
+
+  function renderTripleTemplateSelect() {
+    const sel = $('tripleTemplateSelect');
+    sel.innerHTML = '';
+    const templates = (tripleState && Array.isArray(tripleState.templates)) ? tripleState.templates : [];
+    if (!templates.length) {
+      const opt = makeEl('option', '', '暂无历史模板（请在下方上传 .btw）');
+      opt.value = '';
+      sel.appendChild(opt);
+      return;
+    }
+    let currentId = '';
+    const ph = makeEl('option', '', '（选择历史模板设为三联模板）');
+    ph.value = '';
+    sel.appendChild(ph);
+    for (const t of templates) {
+      const name = (t.alias || t.fileName || t.path || '未命名模板') + (t.exists ? '' : '（文件不存在）');
+      const opt = makeEl('option', '', name);
+      opt.value = t.id;
+      if (!t.exists && !t.isCurrent) opt.disabled = true;
+      sel.appendChild(opt);
+      if (t.isCurrent) currentId = t.id;
+    }
+    sel.value = currentId;
+  }
+
+  function fillTripleForm() {
+    const s = tripleSettings();
+    $('cfgBartenderPath').value = s.bartenderPath || '';
+    $('cfgTripleTemplatePath').value = s.templatePath || '';
+    const fields = pairingFields();
+    $('cfgField1').value = fields[0] || '';
+    $('cfgField2').value = fields[1] || '';
+    $('cfgField3').value = fields[2] || '';
+
+    const btHint = $('cfgBartenderHint');
+    if (s.bartenderExists) {
+      btHint.className = 'hint ok';
+      btHint.textContent = '已找到 BarTender：' + s.bartenderEffectivePath;
+    } else {
+      btHint.className = 'hint warn';
+      const cands = (tripleState && Array.isArray(tripleState.bartenderCandidates)) ? tripleState.bartenderCandidates : [];
+      const extra = cands.length ? ('；常见路径：' + cands.slice(0, 3).join('、')) : '';
+      btHint.textContent = '未找到 bartend.exe，请填写实际安装路径' + extra;
+    }
+
+    const tmplHint = $('cfgTripleTemplateHint');
+    if (s.templateExists) {
+      tmplHint.className = 'hint ok';
+      tmplHint.textContent = '当前三联模板：' + (s.templateAlias ? s.templateAlias + ' · ' : '') + s.templateResolvedPath;
+    } else if (s.templatePath) {
+      tmplHint.className = 'hint warn';
+      tmplHint.textContent = '三联模板文件不存在：' + (s.templateResolvedPath || s.templatePath);
+    } else {
+      tmplHint.className = 'hint warn';
+      tmplHint.textContent = '尚未配置三联标签模板，请填写路径或上传 .btw 模板';
+    }
+
+    const sel = $('cfgPrinterName');
+    sel.innerHTML = '';
+    const optDefault = makeEl('option', '', '（使用模板保存的打印机 / 系统默认打印机）');
+    optDefault.value = '';
+    sel.appendChild(optDefault);
+    const printers = (tripleState && Array.isArray(tripleState.printers)) ? tripleState.printers : [];
+    let found = !s.printerName;
+    for (const p of printers) {
+      const name = String(p.name || '');
+      if (!name) continue;
+      const tags = [];
+      if (p.default) tags.push('默认');
+      if (p.workOffline) tags.push('离线');
+      const opt = makeEl('option', '', name + (tags.length ? '（' + tags.join('，') + '）' : ''));
+      opt.value = name;
+      sel.appendChild(opt);
+      if (name === s.printerName) found = true;
+    }
+    if (s.printerName && !found) {
+      const opt = makeEl('option', '', s.printerName + '（当前系统未找到）');
+      opt.value = s.printerName;
+      sel.appendChild(opt);
+    }
+    sel.value = s.printerName || '';
+    const pHint = $('cfgPrinterHint');
+    pHint.className = printers.length ? 'hint' : 'hint warn';
+    pHint.textContent = printers.length
+      ? ('检测到 ' + printers.length + ' 台打印机/队列（与单板模式共用打印机设置）')
+      : '未枚举到本机打印机，请确认 Windows Print Spooler 服务已启动';
+
+    renderTripleTemplateSelect();
+    if (tripleState && tripleState.lastPrint) {
+      const lp = tripleState.lastPrint;
+      $('printResult').className = 'print-result ok';
+      $('printResult').textContent = '最近打印：' + ((lp.slots || []).map(x => x.serialNumber).filter(Boolean).join(' / ')) + ' · ' + formatTime(lp.printedAt) + '（第 ' + (lp.count || 1) + ' 次）';
+    } else {
+      $('printResult').textContent = '';
+    }
+    tripleFormDirty = false;
+  }
+
+  function applyTripleState(data, forceForm) {
+    const hadState = !!tripleState;
+    tripleState = data;
+    renderSlots();
+    if (forceForm || !hadState || !tripleFormDirty) fillTripleForm();
+    updateControls();
+  }
+
+  async function fetchTriple(showMsg, forceForm) {
+    try {
+      const res = await fetch(apiUrl('/triple/state'), { method: 'GET', cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      applyTripleState(data, !!forceForm);
+      if (showMsg) setSettingsMsg('已刷新三联打印配置', true);
+      return true;
+    } catch (e) {
+      updateControls();
+      if (showMsg) setSettingsMsg('读取三联打印配置失败：' + e.message, false);
+      return false;
+    }
+  }
+
+  async function captureSlot(slot) {
+    if (captureBusy) return;
+    const current = (tripleState && tripleState.slots) ? tripleState.slots[slot - 1] : null;
+    let targetSlot = slot;
+    if (!targetSlot) {
+      const idx = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots.findIndex(s => !s || !s.filled) : -1;
+      if (idx < 0) {
+        setCaptureMsg('3 个槽位都已填满，请先清空或点击某个槽位的「读取到此槽」覆盖', false);
+        return;
+      }
+      targetSlot = idx + 1;
+    } else if (current && current.filled) {
+      if (!window.confirm('槽位 ' + targetSlot + ' 已有主板 ' + (current.serialNumber || '') + '，确定要用当前读取的主板覆盖吗？')) return;
+    }
+    captureBusy = true;
+    setCaptureMsg('正在读取当前主板，请稍候' + (slot ? '（槽位 ' + targetSlot + '）' : '（槽位 ' + targetSlot + '）') + '...', true);
+    renderSlots();
+    updateControls();
+    try {
+      const res = await fetch(apiUrl('/triple/capture'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot: targetSlot })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+      setCaptureMsg('已读取到槽位 ' + data.slot + '：' + (data.serialNumber || '') + ' / ' + (data.pairingCode || ''), true);
+      await fetchTriple(false, false);
+    } catch (e) {
+      setCaptureMsg('读取主板失败：' + e.message, false);
+    } finally {
+      captureBusy = false;
+      renderSlots();
+      updateControls();
+    }
+  }
+
+  async function clearSlot(slot) {
+    if (captureBusy) return;
+    if (!slot) {
+      if (!window.confirm('确定要清空全部 3 个主板槽位吗？')) return;
+    }
+    captureBusy = true;
+    try {
+      const res = await fetch(apiUrl('/triple/slot/clear'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot: slot || 0 })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      setCaptureMsg(slot ? ('槽位 ' + slot + ' 已清空') : '全部槽位已清空', true);
+      await fetchTriple(false, false);
+    } catch (e) {
+      setCaptureMsg('清空失败：' + e.message, false);
+    } finally {
+      captureBusy = false;
+      renderSlots();
+      updateControls();
+    }
+  }
+
+  $('captureNextBtn').addEventListener('click', () => captureSlot(0));
+  $('clearAllSlotsBtn').addEventListener('click', () => clearSlot(0));
+
+  // 表单 dirty 标记
+  for (const id of ['cfgBartenderPath','cfgTripleTemplatePath','cfgPrinterName','cfgField1','cfgField2','cfgField3']) {
+    const el = $(id);
+    if (el) {
+      el.addEventListener('input', () => { tripleFormDirty = true; });
+      el.addEventListener('change', () => { tripleFormDirty = true; });
+    }
+  }
+
+  async function postTripleSettingsAction(url, payload, okMsg) {
+    settingsBusy = true;
+    updateControls();
+    try {
+      const res = await fetch(apiUrl(url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      applyTripleState(data, true);
+      if (okMsg) setSettingsMsg(okMsg, true);
+      return true;
+    } catch (e) {
+      if (/LICENSE_INVALID|未授权/.test(e.message)) fetchLicense(false);
+      throw e;
+    } finally {
+      settingsBusy = false;
+      updateControls();
+    }
+  }
+
+  $('saveTripleSettingsBtn').addEventListener('click', async () => {
+    settingsBusy = true;
+    updateControls();
+    setSettingsMsg('正在保存三联设置...', true);
+    try {
+      const payload = {
+        bartenderPath: $('cfgBartenderPath').value.trim(),
+        tripleTemplatePath: $('cfgTripleTemplatePath').value.trim(),
+        printerName: $('cfgPrinterName').value,
+        pairingFields: [
+          $('cfgField1').value.trim(),
+          $('cfgField2').value.trim(),
+          $('cfgField3').value.trim()
+        ]
+      };
+      await postTripleSettingsAction('/triple/settings', payload, '');
+      setSettingsMsg(tripleState && tripleState.ready ? '三联设置已保存' : ('设置已保存，但仍未就绪：' + ((tripleState && tripleState.error) || '')), !!(tripleState && tripleState.ready));
+    } catch (e) {
+      setSettingsMsg('保存失败：' + e.message, false);
+    } finally {
+      settingsBusy = false;
+      updateControls();
+    }
+  });
+
+  $('reloadTripleBtn').addEventListener('click', async () => {
+    settingsBusy = true;
+    updateControls();
+    setSettingsMsg('正在刷新...', true);
+    try {
+      tripleFormDirty = false;
+      await fetchTriple(true, true);
+    } finally {
+      settingsBusy = false;
+      updateControls();
+    }
+  });
+
+  $('tripleTemplateSelect').addEventListener('change', async (ev) => {
+    const id = ev.target.value;
+    if (!id) return;
+    settingsBusy = true;
+    updateControls();
+    setSettingsMsg('正在切换三联模板...', true);
+    try {
+      await postTripleSettingsAction('/triple/template/select', { id }, '已切换三联打印模板');
+    } catch (e) {
+      setSettingsMsg('切换模板失败：' + e.message, false);
+      renderTripleTemplateSelect();
+    } finally {
+      settingsBusy = false;
+      updateControls();
+    }
+  });
+
+  $('cfgTripleTemplateFile').addEventListener('change', async (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (!/\.btw$/i.test(file.name)) {
+      setSettingsMsg('只支持 .btw 格式的 BarTender 模板文件', false);
+      input.value = '';
+      return;
+    }
+    settingsBusy = true;
+    updateControls();
+    setSettingsMsg('正在上传三联模板 ' + file.name + '...', true);
+    try {
+      const res = await fetch(apiUrl('/triple/template?name=' + encodeURIComponent(file.name)), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      applyTripleState(data, true);
+      setSettingsMsg('三联模板已上传并设为当前模板：' + file.name, true);
+    } catch (e) {
+      if (/LICENSE_INVALID|未授权/.test(e.message)) fetchLicense(false);
+      setSettingsMsg('模板上传失败：' + e.message, false);
+    } finally {
+      input.value = '';
+      settingsBusy = false;
+      updateControls();
+    }
+  });
+
+  async function postTriplePrint(reprint) {
+    const slots = (tripleState && Array.isArray(tripleState.slots)) ? tripleState.slots : [];
+    const payload = {
+      reprint: !!reprint,
+      slots: slots.map(s => ({ serialNumber: s.serialNumber || '', pairingCode: s.pairingCode || '' }))
+    };
+    const res = await fetch(apiUrl('/triple/print'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    return { res, data: data || {} };
+  }
+
+  $('printTripleBtn').addEventListener('click', async () => {
+    if (printBusy || !tripleState || !tripleState.complete) return;
+    if (!isLicensed()) { setPrintResult('打印未授权，请先导入有效许可证', false); return; }
+    if (!tripleState.ready) { setPrintResult('三联打印未就绪，请先完成三联打印设置', false); return; }
+    const s = tripleSettings();
+    const fields = pairingFields();
+    const slots = tripleState.slots;
+    const lines = [];
+    for (let i = 0; i < 3; i++) {
+      lines.push('槽位 ' + (i + 1) + '：' + slots[i].pairingCode + '（写入 ' + fields[i] + '）\n        序列号：' + slots[i].serialNumber);
+    }
+    const printerLabel = s.printerName || '模板默认打印机';
+    const tmplLabel = s.templateAlias ? s.templateAlias + '（' + (s.templateResolvedPath || s.templatePath) + '）' : (s.templateResolvedPath || s.templatePath);
+    const ok = window.confirm(
+      '确认打印三联标签？\n\n' + lines.join('\n') +
+      '\n\n打印机：' + printerLabel + '\n模板：' + tmplLabel
+    );
+    if (!ok) return;
+
+    printBusy = true;
+    updateControls();
+    setPrintResult('正在调用 BarTender 打印三联标签，请稍候...', true);
+    try {
+      let { res, data } = await postTriplePrint(false);
+      if (res.status === 409 && data.code === 'ALREADY_PRINTED') {
+        printBusy = false;
+        updateControls();
+        const yes = window.confirm(
+          '服务端记录这组 3 块主板的三联标签已打印 ' + (data.count || 1) + ' 次' +
+          (data.printedAt ? '（最近 ' + formatTime(data.printedAt) + '）' : '') + '。\n确定要再打印一张吗？'
+        );
+        if (!yes) {
+          setPrintResult('已取消重新打印', false);
+          return;
+        }
+        printBusy = true;
+        updateControls();
+        ({ res, data } = await postTriplePrint(true));
+      }
+      if (res.ok && data.ok) {
+        if (tripleState) {
+          tripleState.lastPrint = {
+            slots: data.slots || tripleState.slots,
+            printer: data.printer,
+            template: data.template,
+            templateAlias: data.templateAlias,
+            count: data.count,
+            printedAt: data.printedAt
+          };
+        }
+        const serials = (data.slots || []).map(x => x.serialNumber).filter(Boolean).join(' / ');
+        setPrintResult('三联标签打印成功：' + serials + '（第 ' + (data.count || 1) + ' 次，' + (data.printer || '') + '）', true);
+      } else {
+        const msg = data.error || ('打印失败（HTTP ' + res.status + '）');
+        setPrintResult('打印失败：' + msg, false);
+        if (data.code === 'LICENSE_INVALID') fetchLicense(false);
+        if (data.code === 'NOT_READY' || data.code === 'TRIPLE_INCOMPLETE' || data.code === 'SLOT_CHANGED') {
+          fetchTriple(false, false);
+        }
+      }
+    } catch (e) {
+      setPrintResult('打印请求失败：' + e.message, false);
+    } finally {
+      printBusy = false;
+      updateControls();
+    }
+  });
+
+  // ---------- 连接/底座状态轮询 ----------
+  const POLL_MS = 1500;
+  let statusBusy = false;
+  let offline = false;
+  function scannerLabel(s) {
+    if (!s) return '';
+    return [s.model, s.serial].filter(Boolean).join(' / ') || ('ID ' + (s.id || '?'));
+  }
+  function isHidKbScanner(s) { return !!(s && /HIDKB/i.test(s.type || '')); }
+  async function checkStatus() {
+    if (statusBusy) return;
+    statusBusy = true;
+    try {
+      const res = await fetch(apiUrl('/status'), { method: 'GET', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const st = await res.json();
+      if (offline) offline = false;
+      const active = st.active || null;
+      if (st.ok === false && !active) {
+        setConn('err', '主板检测异常：' + (st.error || '未知错误'));
+        return;
+      }
+      if (!active) {
+        setConn('', '本地服务已连接 · 未检测到主板，插入主板并换好板后点击「读取当前主板」');
+        return;
+      }
+      const label = scannerLabel(active);
+      if (isHidKbScanner(active)) {
+        setConn('', '本地服务已连接 · 检测到底座 ' + label + '（HID 键盘模式，读取时会自动切换到 SNAPI，约 5~10 秒）');
+      } else {
+        setConn('on', '本地服务已连接 · 主板在线（' + label + '）');
+      }
+    } catch (e) {
+      if (!offline) {
+        offline = true;
+        setConn('err', '本地服务未连接（127.0.0.1:8787）');
+      }
+    } finally {
+      statusBusy = false;
+    }
+  }
+
+  window.addEventListener('load', () => {
+    setConn('', '正在连接本地服务...');
+    fetchLicense(false);
+    fetchTriple(false, true);
+    checkStatus();
+    setInterval(checkStatus, POLL_MS);
+    setInterval(() => fetchLicense(false), 60000);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      checkStatus();
+      fetchLicense(false);
+    }
+  });
+})();
+</script>
+</body>
+</html>

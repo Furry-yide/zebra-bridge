@@ -72,6 +72,9 @@ $script:printSettings = $null
 $script:printBusy     = $false
 $script:printedDevices = @{}
 $script:lastPrint     = $null
+$script:tripleSlots   = @($null, $null, $null)
+$script:triplePrinted = @{}
+$script:tripleLastPrint = $null
 $script:licenseStatus = $null
 $script:machineCodeCache = ""
 
@@ -756,8 +759,30 @@ function New-DefaultPrintSettings {
         pairingField  = "PairingCode"
         bdAddrField   = "BD_ADDR"
         bdAddrPrefix  = "BD_ADDR:"
+        tripleTemplatePath = ""
+        triplePairingFields = @("PairingCode1", "PairingCode2", "PairingCode3")
         templates     = (New-Object System.Collections.ArrayList)
     }
+}
+
+function Get-DefaultTriplePairingFields {
+    return @("PairingCode1", "PairingCode2", "PairingCode3")
+}
+
+function ConvertTo-TriplePairingFields($raw) {
+    $defaults = @(Get-DefaultTriplePairingFields)
+    $list = @()
+    if ($null -ne $raw) {
+        foreach ($v in @($raw)) { $list += ([string]$v).Trim() }
+    }
+    $out = @()
+    for ($i = 0; $i -lt 3; $i++) {
+        $val = ""
+        if ($i -lt $list.Count) { $val = $list[$i] }
+        if (-not $val) { $val = [string]$defaults[$i] }
+        $out += $val
+    }
+    return $out
 }
 
 function New-PrintTemplateId {
@@ -894,9 +919,13 @@ function Remove-PrintTemplate([string]$id) {
     $entry = Find-PrintTemplateEntryById $id
     if (-not $entry) { throw "未找到模板记录" }
     $currentKey = Get-TemplatePathKey ([string]$script:printSettings['templatePath'])
+    $currentTripleKey = Get-TemplatePathKey ([string]$script:printSettings['tripleTemplatePath'])
     $entryKey = Get-TemplatePathKey ([string]$entry['path'])
     if ($currentKey -and $entryKey -eq $currentKey) {
         throw "当前正在使用的模板不能移除，请先选择其他模板"
+    }
+    if ($currentTripleKey -and $entryKey -eq $currentTripleKey) {
+        throw "当前三联打印正在使用的模板不能移除，请先选择其他模板"
     }
     $list = $script:printSettings['templates']
     for ($i = 0; $i -lt $list.Count; $i++) {
@@ -908,19 +937,21 @@ function Remove-PrintTemplate([string]$id) {
 function Load-PrintSettings {
     $settings = New-DefaultPrintSettings
     $loadedTemplates = $null
+    $loadedTripleFields = $null
     if (Test-Path -LiteralPath $PRINT_SETTINGS_PATH -PathType Leaf) {
         try {
             $raw = [System.IO.File]::ReadAllText($PRINT_SETTINGS_PATH, [System.Text.Encoding]::UTF8)
             if ($raw.Trim()) {
                 $data = $raw | ConvertFrom-Json
                 $names = @($data.PSObject.Properties.Name)
-                foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField','bdAddrPrefix')) {
+                foreach ($key in @('templatePath','printerName','bartenderPath','serialField','pairingField','bdAddrField','bdAddrPrefix','tripleTemplatePath')) {
                     if ($names -contains $key) {
                         $val = $data.$key
                         if ($null -ne $val) { $settings[$key] = ([string]$val).Trim() }
                     }
                 }
                 if ($names -contains 'templates') { $loadedTemplates = $data.templates }
+                if ($names -contains 'triplePairingFields') { $loadedTripleFields = $data.triplePairingFields }
             }
         } catch {
             Write-Warning "[Print] Failed to load print-config.json: $($_.Exception.Message)"
@@ -929,6 +960,12 @@ function Load-PrintSettings {
     if (-not [string]$settings['serialField']) { $settings['serialField'] = "SerialNumber" }
     if (-not [string]$settings['pairingField']) { $settings['pairingField'] = "PairingCode" }
     if (-not [string]$settings['bdAddrField']) { $settings['bdAddrField'] = "BD_ADDR" }
+    $settings['tripleTemplatePath'] = ([string]$settings['tripleTemplatePath']).Trim().Trim('"')
+    if ($null -ne $loadedTripleFields) {
+        $settings['triplePairingFields'] = @(ConvertTo-TriplePairingFields $loadedTripleFields)
+    } else {
+        $settings['triplePairingFields'] = @(Get-DefaultTriplePairingFields)
+    }
     # 规范化模板历史，兼容旧版 print-config.json（没有 templates 字段）
     $normalized = New-Object System.Collections.ArrayList
     if ($null -ne $loadedTemplates) {
@@ -960,17 +997,17 @@ function Load-PrintSettings {
     $settings['templates'] = $normalized
     $script:printSettings = $settings
     # 旧配置已选中的模板如果存在，自动加入模板历史
-    $curPath = [string]$settings['templatePath']
-    if ($curPath) {
+    foreach ($currentPathCandidate in @([string]$settings['templatePath'], [string]$settings['tripleTemplatePath'])) {
+        if (-not $currentPathCandidate) { continue }
         $curResolved = ""
-        try { $curResolved = Resolve-ProjectPath $curPath } catch { $curResolved = $curPath }
+        try { $curResolved = Resolve-ProjectPath $currentPathCandidate } catch { $curResolved = $currentPathCandidate }
         if ($curResolved -and (Test-Path -LiteralPath $curResolved -PathType Leaf)) {
-            $curKey = Get-TemplatePathKey $curPath
+            $curKey = Get-TemplatePathKey $currentPathCandidate
             $found = $false
             foreach ($t in $normalized) {
                 if ((Get-TemplatePathKey ([string]$t['path'])) -eq $curKey) { $found = $true; break }
             }
-            if (-not $found) { [void](Add-PrintTemplateEntry -TemplatePath $curPath -Touch) }
+            if (-not $found) { [void](Add-PrintTemplateEntry -TemplatePath $currentPathCandidate -Touch) }
         }
     }
 }
@@ -1018,6 +1055,12 @@ function Get-BarTenderCandidates {
 }
 
 function Get-InstalledPrinters {
+    # Printer enumeration relies on Windows APIs (WMI/CIM or System.Drawing); skip on non-Windows hosts.
+    if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) { return @() }
+    return @(Get-WindowsInstalledPrinters)
+}
+
+function Get-WindowsInstalledPrinters {
     $list = @()
     try {
         $items = @(Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop)
@@ -1179,6 +1222,107 @@ function Build-PrintOptionsJson {
     return ($opts | ConvertTo-Json -Depth 8 -Compress)
 }
 
+function Get-TripleOptionsObject {
+    $s = $script:printSettings
+    if (-not $s) {
+        $s = New-DefaultPrintSettings
+        $script:printSettings = $s
+    }
+    $printers = @(Get-InstalledPrinters)
+
+    $templateRaw = [string]$s['tripleTemplatePath']
+    $templateResolved = ""
+    if ($templateRaw) {
+        try { $templateResolved = Resolve-ProjectPath $templateRaw } catch { $templateResolved = $templateRaw }
+    }
+    $templateExists = $false
+    if ($templateResolved -and (Test-Path -LiteralPath $templateResolved -PathType Leaf)) { $templateExists = $true }
+
+    $btConfigured = [string]$s['bartenderPath']
+    $btEffective = ""
+    if ($btConfigured) {
+        try { $btEffective = Resolve-ProjectPath $btConfigured } catch { $btEffective = $btConfigured }
+    } else {
+        foreach ($c in @(Get-BarTenderCandidates)) {
+            if (Test-Path -LiteralPath $c -PathType Leaf) { $btEffective = $c; break }
+        }
+    }
+    $btExists = $false
+    if ($btEffective -and (Test-Path -LiteralPath $btEffective -PathType Leaf)) { $btExists = $true }
+
+    $printerName  = [string]$s['printerName']
+    $pairingFields = @(ConvertTo-TriplePairingFields $s['triplePairingFields'])
+
+    $errors = @()
+    if (-not $templateRaw) {
+        $errors += "尚未配置三联标签模板文件"
+    } elseif (-not $templateExists) {
+        $errors += "三联模板文件不存在：$templateResolved"
+    }
+    if (-not $btExists) {
+        $errors += "未找到 BarTender 程序（bartend.exe），请配置路径或确认已安装"
+    }
+    if ($printerName) {
+        $found = $false
+        foreach ($p in $printers) {
+            if ([string]$p.name -eq $printerName) { $found = $true; break }
+        }
+        if (-not $found) { $errors += "未找到打印机：$printerName" }
+    }
+    $errorMsg = $null
+    if ($errors.Count -gt 0) { $errorMsg = ($errors -join '；') }
+
+    $templateItems = New-Object System.Collections.ArrayList
+    $currentTemplateAlias = ""
+    $currentTemplateKey = Get-TemplatePathKey $templateRaw
+    Initialize-PrintTemplateList
+    foreach ($t in $script:printSettings['templates']) {
+        $tPath = [string]$t['path']
+        if (-not $tPath) { continue }
+        $tResolved = ""
+        try { $tResolved = Resolve-ProjectPath $tPath } catch { $tResolved = $tPath }
+        $tExists = $false
+        if ($tResolved -and (Test-Path -LiteralPath $tResolved -PathType Leaf)) { $tExists = $true }
+        $tAlias = [string]$t['alias']
+        if (-not $tAlias) { $tAlias = Get-DefaultTemplateAlias $tPath }
+        $tIsCurrent = ($currentTemplateKey -and ((Get-TemplatePathKey $tPath) -eq $currentTemplateKey))
+        if ($tIsCurrent) { $currentTemplateAlias = $tAlias }
+        [void]$templateItems.Add([ordered]@{
+            id           = [string]$t['id']
+            alias        = $tAlias
+            fileName     = [System.IO.Path]::GetFileName($tPath)
+            path         = $tPath
+            resolvedPath = $tResolved
+            exists       = $tExists
+            isCurrent    = [bool]$tIsCurrent
+            addedAt      = [string]$t['addedAt']
+            lastUsedAt   = [string]$t['lastUsedAt']
+        })
+    }
+    if (-not $currentTemplateAlias -and $templateRaw) { $currentTemplateAlias = Get-DefaultTemplateAlias $templateRaw }
+
+    $settingsObj = [ordered]@{
+        templatePath           = $templateRaw
+        templateResolvedPath   = $templateResolved
+        templateExists         = $templateExists
+        templateAlias          = $currentTemplateAlias
+        printerName            = $printerName
+        bartenderPath          = $btConfigured
+        bartenderEffectivePath = $btEffective
+        bartenderExists        = $btExists
+        pairingFields          = [string[]]$pairingFields
+    }
+    return [ordered]@{
+        settings            = $settingsObj
+        templates           = [object[]]$templateItems
+        printers            = [object[]]$printers
+        bartenderCandidates = [object[]]@(Get-BarTenderCandidates)
+        ready               = ($errors.Count -eq 0)
+        error               = $errorMsg
+        lastPrint           = $script:tripleLastPrint
+    }
+}
+
 function Update-PrintSettingsFromJson($data) {
     if (-not $data) { throw "打印设置内容不能为空" }
     if (-not $script:printSettings) { $script:printSettings = New-DefaultPrintSettings }
@@ -1238,6 +1382,94 @@ function Import-PrintTemplateFile([string]$fileName, [byte[]]$bytes) {
     [void](Add-PrintTemplateEntry -TemplatePath $storedPath -Touch)
     Save-PrintSettings
     return $target
+}
+
+function Update-TripleSettingsFromJson($data) {
+    if (-not $data) { throw "三联打印设置不能为空" }
+    if (-not $script:printSettings) { $script:printSettings = New-DefaultPrintSettings }
+    $candidate = @{}
+    foreach ($k in @($script:printSettings.Keys)) { $candidate[$k] = $script:printSettings[$k] }
+    $names = @($data.PSObject.Properties.Name)
+    foreach ($key in @('tripleTemplatePath','printerName','bartenderPath')) {
+        if ($names -contains $key) {
+            $val = $data.$key
+            if ($null -eq $val) { $val = "" }
+            $candidate[$key] = ([string]$val).Trim()
+        }
+    }
+    $candidate['tripleTemplatePath'] = ([string]$candidate['tripleTemplatePath']).Trim().Trim('"')
+    $candidate['bartenderPath'] = ([string]$candidate['bartenderPath']).Trim().Trim('"')
+    if ($names -contains 'pairingFields') {
+        $rawFields = $data.pairingFields
+        if ($null -eq $rawFields) { $rawFields = @() }
+        $fieldList = @()
+        foreach ($v in @($rawFields)) { $fieldList += ([string]$v).Trim() }
+        if ($fieldList.Count -ne 3) { throw "三联模板的配对码字段名必须填写 3 个" }
+        for ($i = 0; $i -lt 3; $i++) {
+            if (-not $fieldList[$i]) { throw ("第 " + ($i + 1) + " 个配对码字段名不能为空") }
+        }
+        if ($fieldList[0] -eq $fieldList[1] -or $fieldList[0] -eq $fieldList[2] -or $fieldList[1] -eq $fieldList[2]) {
+            throw "3 个配对码字段名不能重复"
+        }
+        $candidate['triplePairingFields'] = @($fieldList)
+    }
+    $oldTemplatePath = [string]$script:printSettings['tripleTemplatePath']
+    $script:printSettings = $candidate
+    $newTemplatePath = [string]$candidate['tripleTemplatePath']
+    if ($newTemplatePath) {
+        $resolvedNew = ""
+        try { $resolvedNew = Resolve-ProjectPath $newTemplatePath } catch { $resolvedNew = $newTemplatePath }
+        if ($resolvedNew -and (Test-Path -LiteralPath $resolvedNew -PathType Leaf)) {
+            if ($newTemplatePath -ne $oldTemplatePath) {
+                [void](Add-PrintTemplateEntry -TemplatePath $newTemplatePath -Touch)
+            } else {
+                [void](Add-PrintTemplateEntry -TemplatePath $newTemplatePath)
+            }
+        }
+    }
+    Save-PrintSettings
+}
+
+function Import-TripleTemplateFile([string]$fileName, [byte[]]$bytes) {
+    $safe = [System.IO.Path]::GetFileName([string]$fileName)
+    if (-not $safe) { throw "模板文件名不能为空" }
+    if ($safe -notmatch '(?i)\.btw$') { throw "只支持 .btw 格式的 BarTender 模板文件" }
+    if (-not $bytes -or $bytes.Length -eq 0) { throw "模板文件内容为空" }
+    if ($bytes.Length -gt $PRINT_TEMPLATE_MAX_BYTES) { throw "模板文件过大（最大 50MB）" }
+    $labelsDir = Join-Path $PSScriptRoot "labels"
+    if (-not (Test-Path -LiteralPath $labelsDir -PathType Container)) {
+        [void](New-Item -ItemType Directory -Path $labelsDir -Force)
+    }
+    $target = Join-Path $labelsDir $safe
+    [System.IO.File]::WriteAllBytes($target, $bytes)
+    $storedPath = Join-Path "labels" $safe
+    $script:printSettings['tripleTemplatePath'] = $storedPath
+    [void](Add-PrintTemplateEntry -TemplatePath $storedPath -Touch)
+    Save-PrintSettings
+    return $target
+}
+
+function Select-TripleTemplate([string]$id) {
+    if (-not $id) { throw "缺少模板 ID" }
+    $entry = Find-PrintTemplateEntryById $id
+    if (-not $entry) { throw "未找到模板记录" }
+    $resolved = ""
+    try { $resolved = Resolve-ProjectPath ([string]$entry['path']) } catch { $resolved = [string]$entry['path'] }
+    if (-not $resolved -or -not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "模板文件不存在：$resolved"
+    }
+    $script:printSettings['tripleTemplatePath'] = [string]$entry['path']
+    $entry['lastUsedAt'] = (Get-Date).ToString("o")
+    Initialize-PrintTemplateList
+    $list = $script:printSettings['templates']
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if ([string]$list[$i]['id'] -eq $id) {
+            if ($i -gt 0) { $list.RemoveAt($i); $list.Insert(0, $entry) }
+            break
+        }
+    }
+    Save-PrintSettings
+    return $entry
 }
 
 function Test-AllowedMutationOrigin($req) {
@@ -1484,6 +1716,370 @@ function Build-PrintResponseJson($r) {
         count        = $r['count']
     }
     return ($obj | ConvertTo-Json -Depth 4 -Compress)
+}
+
+# ==================== Triple-board batch labeling (one template, 3 pairing codes) ====================
+function Ensure-TripleSlots {
+    if ($null -eq $script:tripleSlots -or $script:tripleSlots -isnot [System.Array]) {
+        $script:tripleSlots = @($null, $null, $null)
+        return
+    }
+    if ($script:tripleSlots.Length -ne 3) {
+        $old = @($script:tripleSlots)
+        $fixed = @($null, $null, $null)
+        for ($i = 0; $i -lt 3 -and $i -lt $old.Length; $i++) { $fixed[$i] = $old[$i] }
+        $script:tripleSlots = $fixed
+    }
+}
+
+function Build-TripleSlotViewModel($slot, [int]$index) {
+    if ($null -eq $slot) {
+        return [ordered]@{
+            index        = $index
+            filled       = $false
+            serialNumber = ""
+            macHex       = ""
+            macColon     = ""
+            pairingCode  = ""
+            bdAddr       = ""
+            model        = ""
+            capturedAt   = ""
+        }
+    }
+    return [ordered]@{
+        index        = $index
+        filled       = $true
+        serialNumber = [string]$slot.serialNumber
+        macHex       = [string]$slot.macHex
+        macColon     = [string]$slot.macColon
+        pairingCode  = [string]$slot.pairingCode
+        bdAddr       = [string]$slot.bdAddr
+        model        = [string]$slot.model
+        capturedAt   = [string]$slot.capturedAt
+    }
+}
+
+function Invoke-CaptureTripleSlot($data) {
+    Ensure-TripleSlots
+    $slotIndex = 0
+    if ($data) {
+        $names = @($data.PSObject.Properties.Name)
+        if ($names -contains 'slot') {
+            $rawSlot = ([string]$data.slot).Trim()
+            if ($rawSlot -match '^\d+$') {
+                $slotIndex = [int]$rawSlot
+            } elseif ($rawSlot) {
+                return [ordered]@{ status = 400; ok = $false; code = "BAD_SLOT"; error = "槽位编号必须是 1、2 或 3" }
+            }
+        }
+    }
+    if ($slotIndex -eq 0) {
+        for ($i = 0; $i -lt 3; $i++) {
+            if ($null -eq $script:tripleSlots[$i]) { $slotIndex = $i + 1; break }
+        }
+        if ($slotIndex -eq 0) {
+            return [ordered]@{ status = 409; ok = $false; code = "SLOTS_FULL"; error = "3 个槽位都已填满，请先清空或指定要覆盖的槽位" }
+        }
+    }
+    if ($slotIndex -lt 1 -or $slotIndex -gt 3) {
+        return [ordered]@{ status = 400; ok = $false; code = "BAD_SLOT"; error = "槽位编号必须是 1、2 或 3" }
+    }
+
+    try {
+        [void](Get-DeviceInfo)
+        $snap = $script:currentInfo
+    } catch {
+        return [ordered]@{ status = 503; ok = $false; code = "DEVICE_READ_FAILED"; error = $_.Exception.Message }
+    }
+    if (-not $snap) {
+        return [ordered]@{ status = 503; ok = $false; code = "DEVICE_READ_FAILED"; error = "未读取到主板信息" }
+    }
+
+    $serial = [string]$snap.serialNumber
+    $pairing = [string]$snap.pairingCode
+    $macHex = [string]$snap.macHex
+    $macColon = [string]$snap.macColon
+    $bdAddr = Get-CompactMacHex $macHex
+    if (-not $serial) {
+        return [ordered]@{ status = 400; ok = $false; code = "NO_SERIAL"; error = "当前主板缺少序列号" }
+    }
+    if ($pairing -notmatch '^\^3B[0-9A-F]{12}$') {
+        return [ordered]@{ status = 400; ok = $false; code = "BAD_PAIRING"; error = "当前配对码无效（应为 ^3B + 12 位十六进制）" }
+    }
+    if ($bdAddr -notmatch '^[0-9A-F]{12}$') {
+        return [ordered]@{ status = 400; ok = $false; code = "BAD_MAC"; error = "当前蓝牙 MAC 无效" }
+    }
+
+    $slotArrayIndex = $slotIndex - 1
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($i -eq $slotArrayIndex) { continue }
+        $other = $script:tripleSlots[$i]
+        if ($other -and [string]$other.serialNumber -eq $serial -and [string]$other.macHex -eq $macHex) {
+            return [ordered]@{ status = 409; ok = $false; code = "DUPLICATE_DEVICE"; error = ("该主板已在槽位 " + ($i + 1) + " 中，请勿重复读取") }
+        }
+    }
+
+    $entry = [pscustomobject]@{
+        serialNumber = $serial
+        macBytes     = @($snap.macBytes)
+        macHex       = $macHex
+        macColon     = $macColon
+        pairingCode  = $pairing
+        bdAddr       = $bdAddr
+        model        = [string]$snap.model
+        scannerId    = [string]$snap.scannerId
+        capturedAt   = (Get-Date).ToString("o")
+    }
+    $script:tripleSlots[$slotArrayIndex] = $entry
+    return [ordered]@{
+        status       = 200
+        ok           = $true
+        code         = "OK"
+        error        = $null
+        slot         = $slotIndex
+        filled       = $true
+        serialNumber = $serial
+        macHex       = $macHex
+        macColon     = $macColon
+        pairingCode  = $pairing
+        bdAddr       = $bdAddr
+        capturedAt   = [string]$entry.capturedAt
+    }
+}
+
+function Clear-TripleSlot($data) {
+    Ensure-TripleSlots
+    $slot = -1
+    if ($data) {
+        $names = @($data.PSObject.Properties.Name)
+        if ($names -contains 'slot') {
+            $rawSlot = ([string]$data.slot).Trim()
+            if ($rawSlot -match '^\d+$') { $slot = [int]$rawSlot }
+        }
+    }
+    if ($slot -lt 0 -or $slot -gt 3) {
+        return [ordered]@{ status = 400; ok = $false; code = "BAD_SLOT"; error = "槽位编号必须是 1、2、3，或 0 表示全部清空" }
+    }
+    if ($slot -eq 0) {
+        $cleared = 0
+        for ($i = 0; $i -lt 3; $i++) {
+            if ($null -ne $script:tripleSlots[$i]) { $cleared++ }
+            $script:tripleSlots[$i] = $null
+        }
+        return [ordered]@{ status = 200; ok = $true; code = "OK"; error = $null; cleared = $cleared }
+    }
+    $had = ($null -ne $script:tripleSlots[$slot - 1])
+    $script:tripleSlots[$slot - 1] = $null
+    return [ordered]@{ status = 200; ok = $true; code = "OK"; error = $null; cleared = $(if ($had) { 1 } else { 0 }) }
+}
+
+function Build-TripleStateJson {
+    Ensure-TripleSlots
+    $opts = Get-TripleOptionsObject
+    $slotViews = @()
+    $filled = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        $view = Build-TripleSlotViewModel $script:tripleSlots[$i] ($i + 1)
+        if ([bool]$view['filled']) { $filled++ }
+        $slotViews += $view
+    }
+    $state = [ordered]@{
+        ok                  = $true
+        slots               = [object[]]$slotViews
+        filledCount         = $filled
+        complete            = ($filled -eq 3)
+        settings            = $opts['settings']
+        templates           = $opts['templates']
+        printers            = $opts['printers']
+        bartenderCandidates = $opts['bartenderCandidates']
+        ready               = [bool]$opts['ready']
+        error               = $opts['error']
+        lastPrint           = $opts['lastPrint']
+    }
+    return ($state | ConvertTo-Json -Depth 8 -Compress)
+}
+
+function Invoke-PrintTriple($data) {
+    $lic = Get-LicenseStatus
+    if (-not [bool]$lic['valid']) {
+        return @{ status = 403; ok = $false; code = "LICENSE_INVALID"; error = ("未授权：" + [string]$lic['error']) }
+    }
+    if ($script:printBusy) {
+        return @{ status = 409; ok = $false; code = "BUSY"; error = "正在打印中，请稍候再试" }
+    }
+    Ensure-TripleSlots
+    $slots = @()
+    $filledCount = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($null -ne $script:tripleSlots[$i]) { $filledCount++ }
+        $slots += $script:tripleSlots[$i]
+    }
+    if ($filledCount -ne 3) {
+        return @{
+            status = 409; ok = $false; code = "TRIPLE_INCOMPLETE"
+            error = ("三联标签需要先读取 3 块主板（当前已读取 " + $filledCount + " 块）")
+        }
+    }
+    for ($i = 0; $i -lt 3; $i++) {
+        $pairing = [string]$slots[$i].pairingCode
+        if ($pairing -notmatch '^\^3B[0-9A-F]{12}$') {
+            return @{ status = 400; ok = $false; code = "BAD_PAIRING"; error = ("槽位 " + ($i + 1) + " 的配对码无效") }
+        }
+        $bdAddrCheck = Get-CompactMacHex ([string]$slots[$i].bdAddr)
+        if ($bdAddrCheck -notmatch '^[0-9A-F]{12}$') {
+            return @{ status = 400; ok = $false; code = "BAD_MAC"; error = ("槽位 " + ($i + 1) + " 的蓝牙 MAC 无效") }
+        }
+    }
+
+    $reprint = $false
+    if ($data) {
+        $names = @($data.PSObject.Properties.Name)
+        if ($names -contains 'reprint') { $reprint = [bool]$data.reprint }
+        if ($names -contains 'slots' -and $null -ne $data.slots) {
+            $clientSlots = @($data.slots)
+            if ($clientSlots.Count -eq 3) {
+                for ($i = 0; $i -lt 3; $i++) {
+                    $c = $clientSlots[$i]
+                    if ($null -eq $c) {
+                        return @{ status = 409; ok = $false; code = "SLOT_CHANGED"; error = ("槽位 " + ($i + 1) + " 的主板已变化，请刷新后重新确认") }
+                    }
+                    $cNames = @($c.PSObject.Properties.Name)
+                    $cs = ""
+                    $cp = ""
+                    if ($cNames -contains 'serialNumber') { $cs = [string]$c.serialNumber }
+                    if ($cNames -contains 'pairingCode') { $cp = [string]$c.pairingCode }
+                    if (($cs -and $cs -ne [string]$slots[$i].serialNumber) -or ($cp -and $cp -ne [string]$slots[$i].pairingCode)) {
+                        return @{ status = 409; ok = $false; code = "SLOT_CHANGED"; error = ("槽位 " + ($i + 1) + " 的主板已变化，请刷新后重新确认") }
+                    }
+                }
+            }
+        }
+    }
+
+    $keyParts = @()
+    for ($i = 0; $i -lt 3; $i++) {
+        $keyParts += ([string]$slots[$i].serialNumber + "|" + [string]$slots[$i].bdAddr)
+    }
+    $batchKey = $keyParts -join ";"
+    if ($script:triplePrinted.ContainsKey($batchKey) -and -not $reprint) {
+        $prev = $script:triplePrinted[$batchKey]
+        return @{
+            status = 409; ok = $false; code = "ALREADY_PRINTED"
+            error = ("这 3 块主板的三联标签在本次会话中已打印过 " + [int]$prev['count'] + " 次，请确认后重新打印")
+            count = [int]$prev['count']; printedAt = [string]$prev['lastPrintedAt']
+        }
+    }
+
+    $opts = Get-TripleOptionsObject
+    if (-not [bool]$opts['ready']) {
+        return @{ status = 400; ok = $false; code = "NOT_READY"; error = [string]$opts['error'] }
+    }
+    $settings = $opts['settings']
+    $templatePath = [string]$settings['templateResolvedPath']
+    $bartenderExe = [string]$settings['bartenderEffectivePath']
+    $printerName  = [string]$settings['printerName']
+    $templateAlias = [string]$settings['templateAlias']
+    $pairingFields = @($settings['pairingFields'])
+    $printerLabel = $printerName
+    if (-not $printerLabel) { $printerLabel = "(模板默认打印机)" }
+
+    $fields = @()
+    for ($i = 0; $i -lt 3; $i++) {
+        $fields += @{ Name = [string]$pairingFields[$i]; Value = [string]$slots[$i].pairingCode }
+    }
+    $btxml = Build-PrintBtxml $templatePath $printerName $fields
+    $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("zebra-bridge-triple-" + [Guid]::NewGuid().ToString("N") + ".btxml")
+    $script:printBusy = $true
+    try {
+        [System.IO.File]::WriteAllText($tmpFile, $btxml, (New-Object System.Text.UTF8Encoding($false)))
+        $run = Invoke-BarTenderProcess $bartenderExe $tmpFile $PRINT_TIMEOUT_SEC
+        if ($run.ExitCode -ne 0) {
+            $detail = ""
+            if ($run.StdErr) { $detail = $run.StdErr.Trim() }
+            if (-not $detail -and $run.StdOut) { $detail = $run.StdOut.Trim() }
+            if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+            $msg = "BarTender 返回错误码 $($run.ExitCode)"
+            if ($detail) { $msg = $msg + "：$detail" }
+            return @{ status = 500; ok = $false; code = "BARTENDER_FAILED"; error = $msg; exitCode = $run.ExitCode }
+        }
+
+        $printedAt = (Get-Date).ToString("o")
+        $tripleCount = 1
+        if ($script:triplePrinted.ContainsKey($batchKey)) {
+            $tripleCount = [int]$script:triplePrinted[$batchKey]['count'] + 1
+        }
+        $script:triplePrinted[$batchKey] = @{
+            count = $tripleCount
+            lastPrintedAt = $printedAt
+            printer = $printerLabel
+            template = $templatePath
+        }
+
+        $resultSlots = @()
+        for ($i = 0; $i -lt 3; $i++) {
+            $slot = $slots[$i]
+            $deviceKey = [string]$slot.serialNumber + "|" + [string]$slot.macHex
+            $deviceCount = 1
+            if ($script:printedDevices.ContainsKey($deviceKey)) {
+                $deviceCount = [int]$script:printedDevices[$deviceKey]['count'] + 1
+            }
+            $script:printedDevices[$deviceKey] = @{
+                count = $deviceCount
+                lastPrintedAt = $printedAt
+                printer = $printerLabel
+                template = $templatePath
+            }
+            for ($h = 0; $h -lt $script:history.Count; $h++) {
+                $hItem = $script:history[$h]
+                if (([string]$hItem.serialNumber + "|" + [string]$hItem.macHex) -eq $deviceKey) {
+                    $hItem.printCount = $deviceCount
+                    $hItem.lastPrintedAt = $printedAt
+                    break
+                }
+            }
+            $resultSlots += [ordered]@{
+                index        = $i + 1
+                serialNumber = [string]$slot.serialNumber
+                pairingCode  = [string]$slot.pairingCode
+                bdAddr       = [string]$slot.bdAddr
+            }
+        }
+        $script:tripleLastPrint = [pscustomobject]@{
+            slots         = $resultSlots
+            printer       = $printerLabel
+            template      = $templatePath
+            templateAlias = $templateAlias
+            count         = $tripleCount
+            printedAt     = $printedAt
+        }
+        return @{
+            status = 200; ok = $true
+            slots = $resultSlots
+            printer = $printerLabel; template = $templatePath; templateAlias = $templateAlias
+            exitCode = $run.ExitCode; printedAt = $printedAt; count = $tripleCount
+        }
+    } catch {
+        return @{ status = 500; ok = $false; code = "PRINT_FAILED"; error = $_.Exception.Message }
+    } finally {
+        $script:printBusy = $false
+        try { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue } catch { }
+    }
+}
+
+function Build-TriplePrintResponseJson($r) {
+    $obj = [ordered]@{
+        ok            = [bool]$r['ok']
+        code          = $r['code']
+        error         = $r['error']
+        printer       = $r['printer']
+        template      = $r['template']
+        templateAlias = $r['templateAlias']
+        exitCode      = $r['exitCode']
+        printedAt     = $r['printedAt']
+        count         = $r['count']
+        slots         = $r['slots']
+    }
+    return ($obj | ConvertTo-Json -Depth 5 -Compress)
 }
 
 # ==================== Query device info ====================
@@ -1746,10 +2342,12 @@ if ([bool]$licenseStartup['valid']) {
 Write-Host "========================================"
 Write-Host " Zebra bridge service started"
 Write-Host " Web UI:      http://127.0.0.1:$PORT/"
+Write-Host " Triple UI:   http://127.0.0.1:$PORT/triple"
 Write-Host " Device API:  http://127.0.0.1:$PORT/deviceinfo"
 Write-Host " Status API:  http://127.0.0.1:$PORT/status"
 Write-Host " History API: http://127.0.0.1:$PORT/history"
 Write-Host " Print API:   http://127.0.0.1:$PORT/print"
+Write-Host " Triple API:  http://127.0.0.1:$PORT/triple/state"
 Write-Host " License API: http://127.0.0.1:$PORT/license"
 Write-Host " Press Ctrl+C to stop"
 Write-Host "========================================"
@@ -1760,6 +2358,7 @@ if ($OpenBrowser) {
 }
 
 $indexPath = Join-Path $PSScriptRoot "index.html"
+$triplePath = Join-Path $PSScriptRoot "triple.html"
 
 try {
     while ($listener.IsListening) {
@@ -1789,7 +2388,7 @@ try {
             }
 
             # License gate for printing and print configuration routes (device info/UI remain available so the machine code can be read)
-            if ($method -eq "POST" -and @("/print", "/print/settings", "/print/template", "/print/template/select", "/print/template/alias", "/print/template/remove") -contains $path) {
+            if ($method -eq "POST" -and @("/print", "/print/settings", "/print/template", "/print/template/select", "/print/template/alias", "/print/template/remove", "/triple/print", "/triple/settings", "/triple/template", "/triple/template/select") -contains $path) {
                 $licGate = Get-LicenseStatus
                 if (-not [bool]$licGate['valid']) {
                     $licMsg = Escape-Json ("未授权：" + [string]$licGate['error'])
@@ -1806,6 +2405,13 @@ try {
                     Send-Response $res 200 "text/html; charset=utf-8" $buf
                 } else {
                     Send-Json $res 404 '{"error":"index.html not found"}'
+                }
+            } elseif (($path -eq "/triple" -or $path -eq "/triple.html") -and $method -eq "GET") {
+                if (Test-Path -LiteralPath $triplePath) {
+                    $buf = [System.IO.File]::ReadAllBytes($triplePath)
+                    Send-Response $res 200 "text/html; charset=utf-8" $buf
+                } else {
+                    Send-Json $res 404 '{"error":"triple.html not found"}'
                 }
             } elseif ($path -eq "/license" -and $method -eq "GET") {
                 try {
@@ -1826,6 +2432,147 @@ try {
                     $msg = Escape-Json $_.Exception.Message
                     Send-Json $res 400 ('{"ok":false,"valid":false,"code":"LICENSE_REJECTED","error":"' + $msg + '"}')
                     Write-Host "[POST] /license -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/triple/state" -and $method -eq "GET") {
+                try {
+                    $json = Build-TripleStateJson
+                    Send-Json $res 200 $json
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 500 ('{"ok":false,"error":"' + $msg + '"}')
+                }
+            } elseif ($path -eq "/triple/capture" -and $method -eq "POST") {
+                $body = Read-RequestBody $req
+                $data = $null
+                $parseError = $null
+                if ($body.Trim()) {
+                    try { $data = $body | ConvertFrom-Json } catch { $parseError = "请求 JSON 格式错误" }
+                }
+                if ($parseError) {
+                    Send-Json $res 400 ('{"ok":false,"code":"BAD_JSON","error":"' + (Escape-Json $parseError) + '"}')
+                } else {
+                    try {
+                        $r = Invoke-CaptureTripleSlot $data
+                        $reply = [ordered]@{
+                            ok           = [bool]$r['ok']
+                            code         = $r['code']
+                            error        = $r['error']
+                            slot         = $r['slot']
+                            serialNumber = $r['serialNumber']
+                            macHex       = $r['macHex']
+                            macColon     = $r['macColon']
+                            pairingCode  = $r['pairingCode']
+                            bdAddr       = $r['bdAddr']
+                            capturedAt   = $r['capturedAt']
+                        }
+                        Send-Json $res ([int]$r['status']) ($reply | ConvertTo-Json -Depth 4 -Compress)
+                        if ($r['ok']) {
+                            Write-Host "[POST] /triple/capture -> 200 (slot=$($r['slot']), SN=$($r['serialNumber']))"
+                        } else {
+                            Write-Host "[POST] /triple/capture -> $($r['status']) $($r['code']): $($r['error'])"
+                        }
+                    } catch {
+                        $msg = Escape-Json $_.Exception.Message
+                        Send-Json $res 500 ('{"ok":false,"code":"ERROR","error":"' + $msg + '"}')
+                    }
+                }
+            } elseif ($path -eq "/triple/slot/clear" -and $method -eq "POST") {
+                $body = Read-RequestBody $req
+                $data = $null
+                $parseError = $null
+                if ($body.Trim()) {
+                    try { $data = $body | ConvertFrom-Json } catch { $parseError = "请求 JSON 格式错误" }
+                }
+                if ($parseError) {
+                    Send-Json $res 400 ('{"ok":false,"code":"BAD_JSON","error":"' + (Escape-Json $parseError) + '"}')
+                } else {
+                    try {
+                        $r = Clear-TripleSlot $data
+                        Send-Json $res ([int]$r['status']) ($r | ConvertTo-Json -Depth 3 -Compress)
+                    } catch {
+                        $msg = Escape-Json $_.Exception.Message
+                        Send-Json $res 500 ('{"ok":false,"code":"ERROR","error":"' + $msg + '"}')
+                    }
+                }
+            } elseif ($path -eq "/triple/settings" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    Update-TripleSettingsFromJson $data
+                    $json = Build-TripleStateJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /triple/settings -> 200"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /triple/settings -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/triple/template" -and $method -eq "POST") {
+                try {
+                    $name = [string]$req.QueryString["name"]
+                    if (-not $name) { throw "缺少模板文件名参数 name" }
+                    $len = [long]$req.ContentLength64
+                    if ($len -le 0) { throw "模板文件内容为空" }
+                    if ($len -gt $PRINT_TEMPLATE_MAX_BYTES) { throw "模板文件过大（最大 50MB）" }
+                    $bytes = New-Object byte[] ([int]$len)
+                    $offset = 0
+                    while ($offset -lt $len) {
+                        $read = $req.InputStream.Read($bytes, $offset, [int]($len - $offset))
+                        if ($read -le 0) { break }
+                        $offset += $read
+                    }
+                    if ($offset -ne $len) { throw "模板文件上传不完整" }
+                    $target = Import-TripleTemplateFile $name $bytes
+                    $json = Build-TripleStateJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /triple/template -> 200 (saved $target)"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /triple/template -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/triple/template/select" -and $method -eq "POST") {
+                try {
+                    $body = Read-RequestBody $req
+                    $data = $null
+                    if ($body.Trim()) { $data = $body | ConvertFrom-Json }
+                    $id = ""
+                    if ($data -and (@($data.PSObject.Properties.Name) -contains 'id')) { $id = [string]$data.id }
+                    $entry = Select-TripleTemplate $id
+                    $json = Build-TripleStateJson
+                    Send-Json $res 200 $json
+                    Write-Host "[POST] /triple/template/select -> 200 ($($entry['alias']))"
+                } catch {
+                    $msg = Escape-Json $_.Exception.Message
+                    Send-Json $res 400 ('{"ok":false,"error":"' + $msg + '"}')
+                    Write-Host "[POST] /triple/template/select -> 400 $($_.Exception.Message)"
+                }
+            } elseif ($path -eq "/triple/print" -and $method -eq "POST") {
+                $body = Read-RequestBody $req
+                $data = $null
+                $parseError = $null
+                if ($body.Trim()) {
+                    try { $data = $body | ConvertFrom-Json } catch { $parseError = "请求 JSON 格式错误" }
+                }
+                if ($parseError) {
+                    Send-Json $res 400 ('{"ok":false,"code":"BAD_JSON","error":"' + (Escape-Json $parseError) + '"}')
+                    Write-Host "[POST] /triple/print -> 400 BAD_JSON"
+                } else {
+                    try {
+                        $r = Invoke-PrintTriple $data
+                        $json = Build-TriplePrintResponseJson $r
+                        Send-Json $res ([int]$r['status']) $json
+                        if ($r['ok']) {
+                            Write-Host "[POST] /triple/print -> 200 (printer=$($r['printer']), count=$($r['count']))"
+                        } else {
+                            Write-Host "[POST] /triple/print -> $($r['status']) $($r['code']): $($r['error'])"
+                        }
+                    } catch {
+                        $msg = Escape-Json $_.Exception.Message
+                        Send-Json $res 500 ('{"ok":false,"code":"ERROR","error":"' + $msg + '"}')
+                        Write-Host "[POST] /triple/print -> 500 $($_.Exception.Message)"
+                    }
                 }
             } elseif ($path -eq "/history" -and $method -eq "GET") {
                 $json = Build-HistoryJson

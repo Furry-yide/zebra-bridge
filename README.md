@@ -24,11 +24,12 @@ zebra-bridge 做的事：
 6. 自动记录本次服务运行期间连接过的设备历史，可在页面查看/载入/一键清除；历史只保存在内存中，服务重启后自动清空。
 7. **自动标签打印**：在网页里管理 BarTender 模板（`.btw`，支持上传、历史模板列表、模板别名和快速切换）、打印机设备和数据源名称；读取到主板后自动填入序列号、`^3B...` 配对码和 `BD_ADDR:` 值，用户点击确认后由本机 BarTender 静默打印标签，并防止同一主板的重复/误打印。
 8. **离线授权许可**：基于机器码 + RSA 签名许可证的离线验签，无需自建服务器或联网；未授权 / 过期 / 机器码不匹配时锁定打印与打印配置功能，网页内可查看机器码并导入 `license.json`。
+9. **三联标签批量打印**：新增独立页面 `/triple`（`triple.html`），同一个底座依次换板读取 3 块主板，将 3 个配对码填入同一 `.btw` 模板的 3 个可配置配对码字段，一次打印任务输出一张包含 3 个配对码的标签；保留原有单板页面与单板打印流程，共用许可证与打印配置。
 
 ```
 ┌─────────────┐   COM (ExecCommand)   ┌──────────────────┐   HTTP 127.0.0.1:8787   ┌───────────────┐
 │ CoreScanner │ ◄──────────────────── │   server.ps1     │ ◄────────────────────── │ 浏览器 / 脚本  │
-│  服务/驱动   │ ──────────────────►   │  HTTP 桥接服务    │ ──────────────────────► │ index.html/curl│
+│  服务/驱动   │ ──────────────────►   │  HTTP 桥接服务    │ ──────────────────────► │ index / triple │
 └──────┬──────┘  RSM 534 / RSM 541    └──────────────────┘   /status /deviceinfo   └───────────────┘
        │ USB
 ┌──────▼──────┐
@@ -106,10 +107,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
 ========================================
  Zebra bridge service started
  Web UI:      http://127.0.0.1:8787/
+ Triple UI:   http://127.0.0.1:8787/triple
  Device API:  http://127.0.0.1:8787/deviceinfo
  Status API:  http://127.0.0.1:8787/status
  History API: http://127.0.0.1:8787/history
  Print API:   http://127.0.0.1:8787/print
+ Triple API:  http://127.0.0.1:8787/triple/state
+ License API: http://127.0.0.1:8787/license
  Press Ctrl+C to stop
 ========================================
 ```
@@ -168,6 +172,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -OpenBrowser
    - **防重复打印**：同一主板（序列号 + MAC）在本次服务运行期间已打印过时，再次点击会提示已打印次数并要求确认「重新打印」，服务端也会用 `409 ALREADY_PRINTED` 强制兜底；当前主板与服务端快照不一致时返回 `409 DEVICE_CHANGED`。
    - 打印设置保存在项目目录的 `print-config.json`（已加入 `.gitignore`，不会提交到仓库）；历史记录中会显示每台设备的打印次数和最近打印时间。
    - **模板要求（重要）**：`.btw` 模板中需要有与设置同名的 **命名数据源 / 共享名（Named Data Source / Share Name）**，条码 / 文本对象再绑定这些数据源。仅把对象的数据源类型保持为默认的 `Screen Data` 不够；必须设置共享名，BTXML 里的 `<NamedSubString Name="...">` 才会覆盖模板样本值。配对码条码类型（Code 128 / QR 等）及可读字符请先在 BarTender 中确认，务必实际打印一张并用扫码器验证内容是否为 `^3B...`（本工具早期页面预览的 Code 128 使用了 FNC3 编码，模板中若使用普通 Code 128 / 二维码，请以实际扫码结果为准）。
+
+8. **三联标签批量打印（3 块主板 / 一张标签）**
+   - 打开 <http://127.0.0.1:8787/triple>（单板页面标题右侧也有入口），也支持直接打开 `triple.html`。
+   - **操作流程**：插入第 1 块主板 → 点击 **「📥 读取当前主板（填入下一空槽）」**（或槽位内的「读取到此槽」）→ 换成第 2、3 块主板依次读取。服务端按槽位 1 → 2 → 3 保存 3 块主板的快照（序列号、蓝牙 MAC、`^3B...` 配对码）；同一块主板不能重复填入不同槽位，配对码 / MAC 不合法会被拒绝。
+   - 展开 **「🧩 三联打印设置」**，配置：BarTender 程序路径（与单板模式共用）、三联 `.btw` 模板（可填路径或上传，同样进入共享历史模板列表）、打印机（与单板模式共用）以及 3 个配对码字段名（默认 `PairingCode1` / `PairingCode2` / `PairingCode3`，必须 3 个、非空且互不重复）。未授权时无法保存设置、上传模板或打印。
+   - 3 个槽位全部读取且设置就绪后，页面预览 3 个槽位将写入的字段名和配对码值；点击 **「🖨️ 确认并打印三联标签」** 后，服务端用**同一次 BTXML 打印任务**向三联模板传入 3 个 `<NamedSubString>`（仅这 3 个配对码字段），一次输出一张标签。打印前会校验槽位快照未被改动（`409 SLOT_CHANGED`），同一组 3 块主板在本次服务会话内重复打印会提示并要求确认（`409 ALREADY_PRINTED`，`"reprint": true` 允许重打）。
+   - **三联模板要求（重要）**：在一个 `.btw` 模板中放置 3 个配对码对象（条码/文本均可），分别设置共享名/命名数据源 `PairingCode1`、`PairingCode2`、`PairingCode3`（或与页面设置中一致的名称），并停用模板的数据录入表单；`<EnablePrompting>false</EnablePrompting>` 已写入 BTXML，但建议与单板模板一样实际打印并用扫码器核对每个条码均为完整 `^3B...` 字符串。若模板中需要同时显示序列号 / MAC，可自行增加对应共享名，但当前三联打印接口只传 3 个配对码值。
+   - 清空槽位只清空三联模式下服务端内存中的 3 个槽位，不影响单板模式当前主板和历史；三联状态与槽位在服务重启后清空。
 
 #### 模板配置（针对已提供的两份 STB3678 模板）
 
@@ -439,6 +451,35 @@ console.log(info.serialNumber, info.pairingCode);
 
 > 打印通过生成临时 BTXML 文件并执行 `bartend.exe /X /XMLScript="<临时文件>"` 完成，BTXML 内包含 `<Format>`、`<PrintSetup><EnablePrompting>false</EnablePrompting><Printer>` 和三个 `<NamedSubString>`。单次调用最长等待 20 秒（`$PRINT_TIMEOUT_SEC`），期间本地服务的其他请求会等待，前端已做防重复提交。需要 BarTender Automation 或 Enterprise 授权才支持命令行自动化；若模板条码编码与扫码结果不一致，请先在 BarTender 中调整模板。
 
+#### 三联标签批量接口
+
+三联模式使用独立的内存槽位 `tripleSlots`（3 个）和打印记录 `triplePrinted`，与单板模式共享 `print-config.json`（其中新增 `tripleTemplatePath`、`triplePairingFields`）、历史模板列表、BarTender 路径、打印机与许可证校验。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /triple/state` | 返回 3 个槽位（`slots`、`filledCount`、`complete`）、三联打印设置（`settings`、`templates`、`printers`、`bartenderCandidates`、`ready`、`error`）和最近一次三联打印结果 `lastPrint` |
+| `POST /triple/capture` | 读取当前主板并写入指定槽位；请求体 `{"slot":1}`（省略时自动填入下一个空槽，1~3）。成功 `200`；未连接/读取失败 `503 DEVICE_READ_FAILED`；槽位已满 `409 SLOTS_FULL`；重复主板 `409 DUPLICATE_DEVICE`；序列号/配对码/MAC 无效 `400 NO_SERIAL` / `BAD_PAIRING` / `BAD_MAC`；槽位非法 `400 BAD_SLOT` |
+| `POST /triple/slot/clear` | 清空槽位：`{"slot":1}` 清空单个槽位，`{"slot":0}` 清空全部；返回 `cleared` 数量 |
+| `POST /triple/settings` | 保存三联设置，可传 `tripleTemplatePath`、`pairingFields`（3 个非空且不重复的字段名）、`printerName`、`bartenderPath`（后两者与单板模式共用并写回配置）。成功返回与 `GET /triple/state` 相同结构 |
+| `POST /triple/template?name=xxx.btw` | 上传三联 `.btw` 模板原始字节（最大 50MB），保存到 `labels\` 并设为 `tripleTemplatePath`，同时加入共享历史模板 |
+| `POST /triple/template/select` | 用历史模板切换三联模板：`{"id":"模板ID"}`；文件不存在返回 `400` |
+| `POST /triple/print` | 打印三联标签。请求体示例见下；成功返回 `200` 与 `slots` / `printer` / `template` / `templateAlias` / `count` / `printedAt` |
+
+`POST /triple/print` 请求体示例：
+
+```json
+{
+  "reprint": false,
+  "slots": [
+    { "serialNumber": "SN-T1", "pairingCode": "^3B94FB290425D3" },
+    { "serialNumber": "SN-T2", "pairingCode": "^3B94FB290425D4" },
+    { "serialNumber": "SN-T3", "pairingCode": "^3B94FB290425D5" }
+  ]
+}
+```
+
+`slots` 用于校验客户端确认的槽位内容与服务端快照一致（可省略，但服务端始终使用自身快照生成 BTXML，不信任客户端传入的配对码）。常见错误：`403 LICENSE_INVALID`、`409 TRIPLE_INCOMPLETE`（不足 3 块主板）、`409 SLOT_CHANGED`、`409 ALREADY_PRINTED`（需 `"reprint": true`）、`409 BUSY`、`400 NOT_READY`（模板 / BarTender / 打印机未就绪）、`500 BARTENDER_FAILED` / `PRINT_FAILED`。BTXML 中恰好包含 3 个 `<NamedSubString>`，名称依次为 `triplePairingFields` 的第 1/2/3 项，值为槽位 1/2/3 的完整 `^3B...` 配对码。
+
 #### `GET /license` — 查看离线授权状态
 
 无需许可证即可访问，返回当前机器码和验签结果：
@@ -478,13 +519,14 @@ console.log(info.serialNumber, info.pairingCode);
 { "ok": false, "code": "LICENSE_INVALID", "error": "未授权：许可证已过期（到期日：2026-01-01）" }
 ```
 
-受影响接口：`POST /print`、`POST /print/settings`、`POST /print/template`、`POST /print/template/select`、`POST /print/template/alias`、`POST /print/template/remove`。`GET /license`、`POST /license`、`GET /print/settings`、`GET/POST /deviceinfo` 等读取接口不受影响，方便未授权用户查看机器码和导入许可证。
+受影响接口：`POST /print`、`POST /print/settings`、`POST /print/template`、`POST /print/template/select`、`POST /print/template/alias`、`POST /print/template/remove`，以及三联模式的 `POST /triple/print`、`POST /triple/settings`、`POST /triple/template`、`POST /triple/template/select`。`GET /license`、`POST /license`、`GET /print/settings`、`GET/POST /deviceinfo`、`GET /triple/state`、`POST /triple/capture`、`POST /triple/slot/clear` 等读取/设备采集接口不受影响，方便未授权用户查看机器码、读取主板和导入许可证。
 
 #### 其他
 
 | 路径 | 说明 |
 | --- | --- |
-| `GET /`、`GET /index.html` | 返回网页 UI |
+| `GET /`、`GET /index.html` | 返回单板网页 UI |
+| `GET /triple`、`GET /triple.html` | 返回三联批量打印网页 UI |
 | `OPTIONS *` | CORS 预检，返回 `200` |
 | 其他路径 | `404 {"error":"not found"}` |
 
@@ -584,7 +626,7 @@ console.log(info.serialNumber, info.pairingCode);
 
 如需修改端口，记得同时重启服务，网页 UI 通过同源地址访问接口，无需改 `index.html`。
 
-打印相关配置（模板路径、历史模板及别名、打印机、BarTender 路径、数据源名称、BD_ADDR 前缀）在网页「打印设置」中修改并保存在 `print-config.json`，无需编辑 `server.ps1`。
+打印相关配置（单板模板路径、三联模板路径 `tripleTemplatePath`、三联 3 个配对码字段名 `triplePairingFields`、历史模板及别名、打印机、BarTender 路径、单板数据源名称、BD_ADDR 前缀）在网页「打印设置」/「三联打印设置」中修改并保存在 `print-config.json`，无需编辑 `server.ps1`。
 
 ---
 
@@ -652,7 +694,8 @@ console.log(info.serialNumber, info.pairingCode);
 zebra-bridge/
 ├── start.bat            # Windows 一键启动（检查驱动 → 启动服务 → 打开网页）
 ├── server.ps1           # HTTP 桥接服务（CoreScanner COM → JSON API，内置许可证公钥）
-├── index.html           # 网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 授权许可 + 打印设置/确认）
+├── index.html           # 单板网页 UI（设备信息转换 + 条码生成 + 热插拔轮询 + 历史设备/变更提示 + 授权许可 + 打印设置/确认）
+├── triple.html          # 三联批量打印网页 UI（3 槽位依次换板读取 + 单标签打印 3 个配对码 + 三联模板/字段配置）
 ├── license-tool.ps1     # 供应方离线签发许可证工具（keygen / issue；客户端分发时可删除）
 ├── license.json         # 本机许可证（导入后生成，已忽略，不提交）
 ├── labels/              # 上传的 .btw 模板目录（运行后自动创建，可自行放置模板）
